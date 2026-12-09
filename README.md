@@ -16,6 +16,14 @@ Cyrus 0.3.0 and newer check the official GitHub Releases page when you open the 
 
 Install 0.3.0 manually if you are upgrading from 0.2.0 or earlier. Close the older executable before copying in the new one. The in-app installer is available for the local Windows x64 build in a writable folder. Shared server instances use the owner's normal deployment process.
 
+## Run on Android
+
+1. Download `Cyrus-X.Y.Z-android.apk` and open it on a device with Android 8.0 or later. If Android asks, allow APK installation from the app that opened the file.
+2. Open **Cyrus** and enter your Cyrus server's HTTPS address. On the next launch, Cyrus reconnects to the saved server. Open **Server options** and choose **Change server** to switch instances.
+3. Use your account on that server to access your communities, messages, and profiles. Choose **Join voice** or **Join muted** to enter a call. Allow microphone and camera access when you want to use those devices.
+
+The APK is a client for a [shared Cyrus instance](#share-an-instance). The phone must be able to reach that instance over HTTPS with a certificate Android trusts. Your account is specific to the server you enter. Keep Android System WebView updated. Android can participate in calls and watch streams sent by desktop users. Starting a phone screen share is unavailable in Android WebView. Keep Cyrus open for active calls.
+
 ## What you can do
 
 - Create communities and rooms, manage invitations, and assign owner, moderator, and member permissions. The creator owns the community.
@@ -59,6 +67,19 @@ cargo run --locked -- --no-open
 ```
 
 Use `--bind IP:PORT` to change the listener and `--data-dir PATH` to select the database directory. Use `--no-open` to skip launching a browser.
+
+### Build the Android APK
+
+Install JDK 17 or later and the Android SDK with `platforms;android-35` and `build-tools;35.0.1`. Set `JAVA_HOME` and `ANDROID_HOME`. On the first build, create and back up a signing keystore outside the repository. Use the same keystore and key for every subsequent APK so Android can install it as an update.
+
+```powershell
+keytool -genkeypair -keystore /path/to/cyrus.p12 -alias cyrus -keyalg RSA -keysize 3072 -validity 10000
+$env:CYRUS_ANDROID_KEYSTORE_PASSWORD = Read-Host 'Keystore password' -MaskInput
+pwsh -File scripts/package-android.ps1 -Keystore /path/to/cyrus.p12
+Remove-Item Env:CYRUS_ANDROID_KEYSTORE_PASSWORD
+```
+
+The script signs and verifies `dist/Cyrus-X.Y.Z-android.apk` using the version in `Cargo.toml`. Attach the signed APK to the matching GitHub release when publishing an Android build.
 
 ### Publish a version that Cyrus can install
 

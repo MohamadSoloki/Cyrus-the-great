@@ -1,0 +1,503 @@
+package app.cyrus.chat;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.webkit.CookieManager;
+import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import javax.net.ssl.HttpsURLConnection;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+public final class MainActivity extends Activity {
+    private static final int PAPER = Color.rgb(16, 23, 22);
+    private static final int SURFACE = Color.rgb(27, 38, 35);
+    private static final int TEXT = Color.rgb(231, 244, 239);
+    private static final int MUTED = Color.rgb(166, 189, 180);
+    private static final int MINT = Color.rgb(165, 239, 206);
+    private static final int ERROR = Color.rgb(255, 169, 155);
+    private static final int MEDIA_PERMISSIONS = 1;
+    private static final int PICK_IMAGE = 2;
+
+    private final ExecutorService network = Executors.newSingleThreadExecutor();
+    private SharedPreferences preferences;
+    private FrameLayout root;
+    private WebView web;
+    private String origin;
+    private int connectionAttempt;
+    private PermissionRequest pendingMedia;
+    private ValueCallback<Uri[]> pendingImage;
+    private View fullscreen;
+    private WebChromeClient.CustomViewCallback fullscreenCallback;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        preferences = getSharedPreferences("cyrus", MODE_PRIVATE);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(PAPER);
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets safe = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return insets;
+            });
+        }
+        setContentView(root);
+        origin = ServerAddress.fromInput(preferences.getString("origin", ""));
+        showConnect(origin, null);
+        if (origin != null) {
+            verifyAndOpen(origin, statusText(), null);
+        }
+    }
+
+    private TextView statusText() {
+        return root.findViewWithTag("connection-status");
+    }
+
+    private void showConnect(String current, String message) {
+        connectionAttempt++;
+        closeWeb();
+        root.removeAllViews();
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout center = new FrameLayout(this);
+        scroll.addView(center, new ScrollView.LayoutParams(-1, -2));
+        LinearLayout form = column();
+        form.setPadding(dp(24), dp(28), dp(24), dp(28));
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels, dp(440));
+        center.addView(form, new FrameLayout.LayoutParams(width, -2, Gravity.CENTER));
+
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.cyrus);
+        form.addView(mark, new LinearLayout.LayoutParams(dp(54), dp(54)));
+
+        TextView title = label("Connect to Cyrus", 30, TEXT);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        add(form, title, 18);
+        add(form, label("Enter the HTTPS address of your Cyrus server to open your communities and messages.", 16, MUTED), 8);
+
+        EditText address = new EditText(this);
+        address.setId(View.generateViewId());
+        TextView addressLabel = label("Server address", 14, TEXT);
+        addressLabel.setLabelFor(address.getId());
+        add(form, addressLabel, 24);
+        address.setSingleLine(true);
+        address.setTextColor(TEXT);
+        address.setHintTextColor(MUTED);
+        address.setTextSize(16);
+        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        address.setImeOptions(EditorInfo.IME_ACTION_GO);
+        address.setHint("https://chat.example.org");
+        address.setText(current);
+        address.setMinHeight(dp(52));
+        address.setPadding(dp(14), dp(10), dp(14), dp(10));
+        GradientDrawable addressBackground = rounded(SURFACE, 12);
+        addressBackground.setStroke(dp(1), Color.rgb(86, 116, 105));
+        address.setBackground(addressBackground);
+        add(form, address, 6);
+
+        Button connect = new Button(this);
+        connect.setText("Connect");
+        connect.setAllCaps(false);
+        connect.setTextSize(16);
+        connect.setTextColor(PAPER);
+        connect.setMinHeight(dp(48));
+        connect.setBackground(new RippleDrawable(ColorStateList.valueOf(0x26000000), rounded(MINT, 12), null));
+        add(form, connect, 14);
+
+        TextView status = label(message, 14, ERROR);
+        status.setTag("connection-status");
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(form, status, 12);
+
+        View.OnClickListener submit = view -> {
+            String next = ServerAddress.fromInput(address.getText().toString());
+            if (next == null) {
+                status.setTextColor(ERROR);
+                status.setText("Enter a valid HTTPS server address.");
+                return;
+            }
+            InputMethodManager keyboard = getSystemService(InputMethodManager.class);
+            keyboard.hideSoftInputFromWindow(address.getWindowToken(), 0);
+            verifyAndOpen(next, status, connect);
+        };
+        connect.setOnClickListener(submit);
+        address.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_GO || !connect.isEnabled()) return false;
+            submit.onClick(view);
+            return true;
+        });
+        form.setFocusableInTouchMode(true);
+        form.requestFocus();
+    }
+
+    private void verifyAndOpen(String next, TextView status, Button connect) {
+        int attempt = ++connectionAttempt;
+        if (connect != null) connect.setEnabled(false);
+        status.setTextColor(MUTED);
+        status.setText("Connecting…");
+        network.execute(() -> {
+            boolean available = isCyrusServer(next);
+            runOnUiThread(() -> {
+                if (attempt != connectionAttempt || isFinishing() || isDestroyed()) return;
+                if (connect != null) connect.setEnabled(true);
+                if (!available) {
+                    status.setTextColor(ERROR);
+                    status.setText("Could not reach Cyrus. Check the server address and try again.");
+                    return;
+                }
+                origin = next;
+                preferences.edit().putString("origin", next).apply();
+                showWorkspace();
+            });
+        });
+    }
+
+    private static boolean isCyrusServer(String origin) {
+        HttpsURLConnection connection = null;
+        try {
+            connection = (HttpsURLConnection) new URL(origin + "/health").openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(6000);
+            connection.setReadTimeout(6000);
+            connection.setRequestProperty("Accept", "application/json");
+            if (connection.getResponseCode() != 200) return false;
+
+            try (InputStream input = connection.getInputStream()) {
+                byte[] buffer = new byte[512];
+                ByteArrayOutputStream health = new ByteArrayOutputStream();
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (health.size() + count > 2048) return false;
+                    health.write(buffer, 0, count);
+                }
+                JSONObject result = new JSONObject(new String(health.toByteArray(), StandardCharsets.UTF_8));
+                return "ok".equals(result.optString("status"))
+                    && result.optString("version").matches("[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?");
+            }
+        } catch (IOException | JSONException exception) {
+            return false;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private void showWorkspace() {
+        root.removeAllViews();
+        LinearLayout workspace = column();
+        root.addView(workspace, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(12), 0, dp(4), 0);
+        bar.setBackgroundColor(PAPER);
+        workspace.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.cyrus);
+        bar.addView(mark, new LinearLayout.LayoutParams(dp(25), dp(25)));
+
+        TextView server = label(origin.substring("https://".length()), 14, MUTED);
+        server.setPadding(dp(8), 0, dp(8), 0);
+        server.setSingleLine(true);
+        server.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(server, new LinearLayout.LayoutParams(0, -2, 1));
+
+        Button options = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        options.setText("⋮");
+        options.setTextColor(TEXT);
+        options.setTextSize(24);
+        options.setContentDescription("Server options");
+        options.setPadding(0, 0, 0, 0);
+        bar.addView(options, new LinearLayout.LayoutParams(dp(48), -1));
+        options.setOnClickListener(view -> {
+            PopupMenu menu = new PopupMenu(this, options);
+            menu.getMenu().add(0, 1, 0, "Reload");
+            menu.getMenu().add(0, 2, 1, "Change server");
+            menu.setOnMenuItemClickListener(item -> {
+                if (item.getItemId() == 1) web.reload();
+                else showConnect(origin, null);
+                return true;
+            });
+            menu.show();
+        });
+
+        web = new WebView(this);
+        web.setBackgroundColor(PAPER);
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setSupportZoom(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+        web.setWebViewClient(new WorkspaceNavigation());
+        web.setWebChromeClient(new WorkspaceChrome());
+        workspace.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+        web.loadUrl(origin + "/");
+    }
+
+    private final class WorkspaceNavigation extends WebViewClient {
+        @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            if (view != web) return true;
+            String url = request.getUrl().toString();
+            if (ServerAddress.matches(origin, url)) return false;
+            if (request.isForMainFrame() && request.hasGesture() && ServerAddress.isBrowserLink(url)) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, request.getUrl()).addCategory(Intent.CATEGORY_BROWSABLE));
+                } catch (ActivityNotFoundException exception) {
+                    Toast.makeText(MainActivity.this, "No browser is available.", Toast.LENGTH_SHORT).show();
+                }
+            } else if (request.isForMainFrame() && request.isRedirect()) {
+                view.post(() -> {
+                    if (view == web) showConnect(origin, "The server redirected to a different address.");
+                });
+            }
+            return true;
+        }
+
+        @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            if (request.isForMainFrame() && view == web) {
+                showConnect(origin, "Cyrus could not load. Check your connection and try again.");
+            }
+        }
+
+        @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
+            if (request.isForMainFrame() && view == web) {
+                showConnect(origin, "Cyrus returned an error. Check the server and try again.");
+            }
+        }
+
+        @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view == web) showConnect(origin, "The workspace closed. Connect again to reopen it.");
+            return true;
+        }
+    }
+
+    private final class WorkspaceChrome extends WebChromeClient {
+        @Override public void onPermissionRequest(PermissionRequest request) {
+            if (pendingMedia != null || !ServerAddress.matches(origin, request.getOrigin().toString())
+                || !isWorkspaceOpen()) {
+                request.deny();
+                return;
+            }
+            List<String> needed = new ArrayList<>();
+            for (String resource : request.getResources()) {
+                String permission;
+                switch (resource) {
+                    case PermissionRequest.RESOURCE_AUDIO_CAPTURE:
+                        permission = Manifest.permission.RECORD_AUDIO;
+                        break;
+                    case PermissionRequest.RESOURCE_VIDEO_CAPTURE:
+                        permission = Manifest.permission.CAMERA;
+                        break;
+                    default:
+                        request.deny();
+                        return;
+                }
+                if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) needed.add(permission);
+            }
+            if (needed.isEmpty()) {
+                request.grant(request.getResources());
+                return;
+            }
+            pendingMedia = request;
+            requestPermissions(needed.toArray(new String[0]), MEDIA_PERMISSIONS);
+        }
+
+        @Override public void onPermissionRequestCanceled(PermissionRequest request) {
+            if (request == pendingMedia) pendingMedia = null;
+        }
+
+        @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (pendingImage != null || view != web || !isWorkspaceOpen()) return false;
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*");
+            try {
+                pendingImage = callback;
+                startActivityForResult(picker, PICK_IMAGE);
+            } catch (ActivityNotFoundException exception) {
+                finishImagePick(null);
+                Toast.makeText(MainActivity.this, "No image picker is available.", Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        }
+
+        @Override public void onShowCustomView(View view, CustomViewCallback callback) {
+            if (fullscreen != null || !isWorkspaceOpen()) {
+                callback.onCustomViewHidden();
+                return;
+            }
+            fullscreen = view;
+            fullscreenCallback = callback;
+            root.addView(view, new FrameLayout.LayoutParams(-1, -1));
+        }
+
+        @Override public void onHideCustomView() {
+            exitFullscreen();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code != MEDIA_PERMISSIONS || pendingMedia == null) return;
+        PermissionRequest request = pendingMedia;
+        pendingMedia = null;
+        boolean granted = results.length == permissions.length && results.length > 0;
+        for (int result : results) granted &= result == PackageManager.PERMISSION_GRANTED;
+        if (granted && isWorkspaceOpen() && ServerAddress.matches(origin, request.getOrigin().toString())) {
+            request.grant(request.getResources());
+        } else {
+            request.deny();
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_IMAGE || pendingImage == null) return;
+        Uri image = resultCode == RESULT_OK && data != null ? data.getData() : null;
+        finishImagePick(image != null && "content".equals(image.getScheme()) && isWorkspaceOpen() ? image : null);
+    }
+
+    @Override public void onBackPressed() {
+        if (fullscreen != null) exitFullscreen();
+        else if (web != null && web.canGoBack()) web.goBack();
+        else super.onBackPressed();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (web != null) web.onResume();
+    }
+
+    @Override protected void onPause() {
+        if (web != null) web.onPause();
+        CookieManager.getInstance().flush();
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        closeWeb();
+        network.shutdownNow();
+        super.onDestroy();
+    }
+
+    private boolean isWorkspaceOpen() {
+        return web != null && web.getUrl() != null && ServerAddress.matches(origin, web.getUrl());
+    }
+
+    private void finishImagePick(Uri image) {
+        if (pendingImage == null) return;
+        ValueCallback<Uri[]> callback = pendingImage;
+        pendingImage = null;
+        callback.onReceiveValue(image == null ? null : new Uri[]{image});
+    }
+
+    private void exitFullscreen() {
+        if (fullscreen == null) return;
+        root.removeView(fullscreen);
+        fullscreen = null;
+        WebChromeClient.CustomViewCallback callback = fullscreenCallback;
+        fullscreenCallback = null;
+        callback.onCustomViewHidden();
+    }
+
+    private void closeWeb() {
+        exitFullscreen();
+        finishImagePick(null);
+        if (pendingMedia != null) {
+            pendingMedia.deny();
+            pendingMedia = null;
+        }
+        if (web == null) return;
+        WebView previous = web;
+        web = null;
+        ((LinearLayout) previous.getParent()).removeView(previous);
+        previous.destroy();
+    }
+
+    private LinearLayout column() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private TextView label(String name, int size, int color) {
+        TextView label = new TextView(this);
+        label.setText(name);
+        label.setTextSize(size);
+        label.setTextColor(color);
+        return label;
+    }
+
+    private GradientDrawable rounded(int fill, int radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(fill);
+        drawable.setCornerRadius(dp(radius));
+        return drawable;
+    }
+
+    private void add(LinearLayout parent, View child, int topMargin) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(topMargin);
+        parent.addView(child, params);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}
