@@ -5,7 +5,7 @@ use argon2::{
 };
 use axum::{
     Json, Router,
-    extract::{FromRequestParts, Path, Query, State, WebSocketUpgrade, ws},
+    extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State, WebSocketUpgrade, ws},
     http::{HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
@@ -25,7 +25,13 @@ pub fn routes() -> Router<App> {
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/home", get(home))
-        .route("/profile", patch(profile))
+        .route("/profile", patch(profile_name))
+        .route(
+            "/profile/customization",
+            patch(profile).layer(DefaultBodyLimit::max(3 * 1024 * 1024)),
+        )
+        .route("/profiles/{user}", get(profile_view))
+        .route("/profiles/{user}/{kind}", get(profile_media))
         .route("/spaces", post(create_space))
         .route("/spaces/join", post(join_space))
         .route("/spaces/{space}/rooms", post(create_room))
@@ -175,7 +181,7 @@ async fn register(State(app): State<App>, Json(input): Json<Register>) -> Result
         ).optional()?.ok_or(Error::conflict("That handle is already taken."))?;
         let token = issue_session(&tx, id)?;
         tx.commit()?;
-        Ok((token, store::User { id, handle, name }))
+        Ok((token, store::User { id, handle, name, avatar: None }))
     }).await?;
     Ok((
         StatusCode::CREATED,
@@ -206,9 +212,9 @@ async fn login(State(app): State<App>, Json(input): Json<Login>) -> Result<Respo
         .db(move |db| {
             Ok(db
                 .query_row(
-                    "SELECT id,handle,name,password FROM users WHERE handle=?",
+                    "SELECT u.id,u.handle,u.name,u.avatar,a.password FROM public_users u JOIN users a ON a.id=u.id WHERE u.handle=?",
                     [handle],
-                    |r| Ok((store::User::from_row(r)?, r.get::<_, String>(3)?)),
+                    |r| Ok((store::User::from_row(r)?, r.get::<_, String>(4)?)),
                 )
                 .optional()?)
         })
@@ -270,18 +276,53 @@ struct Name {
     name: String,
 }
 
-async fn profile(
+async fn profile_name(
     State(app): State<App>,
     auth: Auth,
     Json(input): Json<Name>,
 ) -> Result<Json<store::User>> {
-    let name = text(input.name, 50, "Enter a display name up to 50 characters.")?;
-    auth.run(&app, move |db, mut user| {
-        db.execute("UPDATE users SET name=? WHERE id=?", params![name, user.id])?;
-        user.name = name;
-        Ok(Json(user))
+    let update = crate::profile::Edit::name(input.name).validate()?;
+    auth.run(&app, move |db, user| {
+        Ok(Json(update.save(db, user.id)?.user))
     })
     .await
+}
+
+async fn profile(
+    State(app): State<App>,
+    auth: Auth,
+    Json(input): Json<crate::profile::Edit>,
+) -> Result<Json<crate::profile::View>> {
+    let update = input.validate()?;
+    auth.run(&app, move |db, user| Ok(Json(update.save(db, user.id)?)))
+        .await
+}
+
+async fn profile_view(
+    State(app): State<App>,
+    auth: Auth,
+    Path(user): Path<i64>,
+) -> Result<Json<crate::profile::View>> {
+    auth.run(&app, move |db, viewer| {
+        Ok(Json(crate::profile::view(db, viewer.id, user)?))
+    })
+    .await
+}
+
+async fn profile_media(
+    State(app): State<App>,
+    auth: Auth,
+    Path((user, kind)): Path<(i64, String)>,
+) -> Result<Response> {
+    if !matches!(kind.as_str(), "avatar" | "banner") {
+        return Err(Error::not_found("Profile image not found."));
+    }
+    let bytes = auth
+        .run(&app, move |db, viewer| {
+            crate::profile::media(db, viewer.id, user, &kind)
+        })
+        .await?;
+    Ok(([(header::CONTENT_TYPE, "image/png")], bytes).into_response())
 }
 
 async fn create_space(

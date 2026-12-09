@@ -17,6 +17,9 @@ Keep the console open while using the app. You can close it and start Cyrus agai
 - Send, reply to, edit, delete, and react to messages. Search the current conversation and load older messages.
 - Catch up after a connection drops. The client resumes from a room revision or loads a snapshot when the revision has expired.
 - Review community access from the room details and export a community's roster, room structure, and visible message history as JSON.
+- Open profiles from chat and members. Customize a standard profile with an avatar and bio, or use Enhanced for a banner, palette, frame, and profile effect.
+- Change light, dark, and system appearance, chat density, and text size in User settings. Use Ctrl+K or Cmd+K to find a room or direct message.
+- Format chat with the composer toolbar or type Markdown directly. Cyrus supports emphasis, inline and fenced code, quotes, lists, and spoilers.
 
 The current release focuses on text messaging. It has no voice or video calls, file uploads, or Discord account integration. Export is available to community owners. Import is a future feature.
 

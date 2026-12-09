@@ -11,6 +11,7 @@ pub struct User {
     pub id: i64,
     pub handle: String,
     pub name: String,
+    pub avatar: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -27,6 +28,8 @@ pub struct Room {
     pub name: String,
     pub topic: String,
     pub unread: bool,
+    pub peer_id: Option<i64>,
+    pub peer_avatar: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -63,11 +66,11 @@ pub struct Updates {
 }
 
 const MESSAGE_QUERY: &str = "
-    SELECT m.id, u.id, u.handle, u.name, m.content, m.created, m.edited, m.reply_to,
+    SELECT m.id, u.id, u.handle, u.name, u.avatar, m.content, m.created, m.edited, m.reply_to,
         substr(reply.content, 1, 120),
         (SELECT COUNT(*) FROM reactions WHERE message_id=m.id),
         EXISTS(SELECT 1 FROM reactions WHERE message_id=m.id AND user_id=?1)
-    FROM messages m JOIN users u ON u.id=m.user_id
+    FROM messages m JOIN public_users u ON u.id=m.user_id
     LEFT JOIN messages reply ON reply.id=m.reply_to";
 
 pub fn digest(value: &str) -> String {
@@ -84,6 +87,7 @@ impl User {
             id: row.get(position)?,
             handle: row.get(position + 1)?,
             name: row.get(position + 2)?,
+            avatar: row.get(position + 3)?,
         })
     }
 }
@@ -93,20 +97,20 @@ impl Message {
         Ok(Self {
             id: row.get(0)?,
             user: User::at(row, 1)?,
-            content: row.get(4)?,
-            created: row.get(5)?,
-            edited: row.get(6)?,
-            reply_to: row.get(7)?,
-            reply_preview: row.get(8)?,
-            likes: row.get(9)?,
-            liked: row.get(10)?,
+            content: row.get(5)?,
+            created: row.get(6)?,
+            edited: row.get(7)?,
+            reply_to: row.get(8)?,
+            reply_preview: row.get(9)?,
+            likes: row.get(10)?,
+            liked: row.get(11)?,
         })
     }
 }
 
 pub fn session(db: &Connection, token: &str, now: i64) -> Result<User> {
     db.query_row(
-        "SELECT u.id,u.handle,u.name FROM users u JOIN sessions s ON s.user_id=u.id
+        "SELECT u.id,u.handle,u.name,u.avatar FROM public_users u JOIN sessions s ON s.user_id=u.id
          WHERE s.token=? AND s.expires>?",
         params![token, now],
         User::from_row,
@@ -166,11 +170,11 @@ pub fn rooms(db: &Connection, user: i64) -> Result<Vec<Room>> {
     let mut statement = db.prepare(
         "SELECT r.id,r.space_id,COALESCE(peer.name,r.name),r.topic,
          EXISTS(SELECT 1 FROM messages m WHERE m.room_id=r.id AND m.content IS NOT NULL
-                AND m.user_id!=?1 AND m.id>COALESCE(rd.last_message,0))
+                AND m.user_id!=?1 AND m.id>COALESCE(rd.last_message,0)),peer.id,peer.avatar
          FROM rooms r
          LEFT JOIN members me ON me.space_id=r.space_id AND me.user_id=?1
          LEFT JOIN direct d ON d.room_id=r.id AND ?1 IN (d.first_user,d.second_user)
-         LEFT JOIN users peer ON peer.id=CASE WHEN d.first_user=?1 THEN d.second_user ELSE d.first_user END
+         LEFT JOIN public_users peer ON peer.id=CASE WHEN d.first_user=?1 THEN d.second_user ELSE d.first_user END
          LEFT JOIN reads rd ON rd.room_id=r.id AND rd.user_id=?1
          WHERE me.user_id IS NOT NULL OR d.room_id IS NOT NULL ORDER BY r.id",
     )?;
@@ -181,6 +185,8 @@ pub fn rooms(db: &Connection, user: i64) -> Result<Vec<Room>> {
             name: r.get(2)?,
             topic: r.get(3)?,
             unread: r.get(4)?,
+            peer_id: r.get(5)?,
+            peer_avatar: r.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -189,13 +195,13 @@ pub fn rooms(db: &Connection, user: i64) -> Result<Vec<Room>> {
 pub fn members(db: &Connection, space: i64, user: i64) -> Result<Vec<Member>> {
     role(db, space, user)?;
     let mut statement = db.prepare(
-        "SELECT u.id,u.handle,u.name,m.role FROM members m JOIN users u ON u.id=m.user_id
+        "SELECT u.id,u.handle,u.name,u.avatar,m.role FROM members m JOIN public_users u ON u.id=m.user_id
          WHERE m.space_id=? ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'moderator' THEN 1 ELSE 2 END,u.name COLLATE NOCASE",
     )?;
     let rows = statement.query_map([space], |r| {
         Ok(Member {
             user: User::from_row(r)?,
-            role: r.get(3)?,
+            role: r.get(4)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

@@ -18,6 +18,10 @@ const paths = {
   trash: '<path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7"/>',
   server: '<rect x="4" y="5" width="16" height="6" rx="2"/><rect x="4" y="13" width="16" height="6" rx="2"/><path d="M7.5 8h.1m-.1 8h.1"/>',
   users: '<circle cx="9" cy="8" r="3"/><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m1-14a3 3 0 0 1 0 6m2 2a4 4 0 0 1 3 4v2"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M4 8h3l2-2V3h6v3l2 2h3v7h-3l-2 2v3H9v-3l-2-2H4Z"/>',
+  type: '<path d="m3 17 4-10h2l4 10M5 13h6m4 0c0-2 5-2 5 0v4m0-3c-6-2-6 6 0 2"/>',
+  code: '<path d="m8 6-5 6 5 6m8-12 5 6-5 6m-2-15-4 18"/>',
+  eye: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
 };
 
 function icon(name) {
@@ -56,15 +60,29 @@ function button(copy, className, action, symbol) {
   return element;
 }
 
-function avatar(name, id, type = "") {
+function avatar(name, id, type = "", revision = null, preview = null) {
   const el = node("span", `avatar ${type}`);
-  setAvatar(el, name, id);
+  setAvatar(el, name, id, revision, preview);
   return el;
 }
 
-function setAvatar(el, name, id) {
+function setAvatar(el, name, id, revision = null, preview = null) {
   el.dataset.tone = String(Number(id) % 5);
-  el.textContent = name.trim().split(/\s+/).slice(0, 2).map(word => [...word][0] || "").join("").toUpperCase();
+  const initials = name.trim().split(/\s+/).slice(0, 2).map(word => [...word][0] || "").join("").toUpperCase();
+  const src = preview || (revision && profileImage(id, "avatar", revision));
+  if (el.dataset.src === (src || "") && el.dataset.initials === initials) return;
+  el.dataset.src = src || "";
+  el.dataset.initials = initials;
+  el.textContent = initials;
+  if (src) {
+    const img = node("img");
+    img.alt = "";
+    img.hidden = true;
+    img.src = src;
+    img.addEventListener("load", () => { if (img.parentNode === el) { img.hidden = false; el.replaceChildren(img); } });
+    img.addEventListener("error", () => img.remove());
+    el.append(img);
+  }
   el.setAttribute("aria-hidden", "true");
 }
 
@@ -215,7 +233,7 @@ function renderSidebar() {
   const directs = home.rooms.filter(room => room.space_id === null);
   const active = current?.room.id;
   $("profile-name").textContent = home.user.name;
-  setAvatar($("profile-avatar"), home.user.name, home.user.id);
+  setAvatar($("profile-avatar"), home.user.name, home.user.id, home.user.avatar);
   list("space-list", home.spaces, JSON.stringify([home.spaces, selectedSpace]), item =>
     navButton(item.name, item.id === selectedSpace, avatar(item.name, item.id, "nav-icon"), () => openSpace(item.id)),
   "No communities yet.");
@@ -227,7 +245,7 @@ function renderSidebar() {
     "No rooms yet.");
   }
   list("direct-list", directs, JSON.stringify([directs, active]), item =>
-    navButton(item.name, item.id === active, avatar(item.name, item.id, "nav-icon"), () => openRoom(item.id), item.unread),
+    navButton(item.name, item.id === active, avatar(item.name, item.peer_id || item.id, "nav-icon", item.peer_avatar), () => openRoom(item.id), item.unread),
   "No direct messages yet.");
 }
 
@@ -461,15 +479,17 @@ async function olderMessages(thread) {
   }
 }
 
-function messageRow(thread, item) {
-  const entry = node("li", "message");
+function messageRow(thread, item, grouped) {
+  const entry = node("li", grouped ? "message grouped" : "message");
   entry.dataset.id = item.id;
+  entry.tabIndex = -1;
   const body = node("div", "message-body");
   const byline = node("div", "message-byline");
   const stamp = new Date(item.created * 1000);
+  if (grouped) entry.setAttribute("aria-label", `Message from ${item.user.name} at ${timeFormat.format(stamp)}`);
   const time = node("time", "", timeFormat.format(stamp));
   time.dateTime = stamp.toISOString();
-  byline.append(node("strong", "", item.user.name), time);
+  byline.append(button(item.user.name, "message-author", () => openProfile(item.user.id)), time);
   if (item.edited) byline.append(node("span", "edited", "edited"));
   body.append(byline);
   if (item.reply_to) {
@@ -478,7 +498,9 @@ function messageRow(thread, item) {
     preview.append(node("span", "", parent?.content || item.reply_preview || "Original message unavailable"));
     body.append(preview);
   }
-  body.append(node("p", "message-copy", item.content));
+  const copy = node("div", "message-copy");
+  copy.append(formatText(item.content));
+  body.append(copy);
   if (item.likes) {
     const reaction = button(item.liked ? "Remove like" : "Like message", "like-chip", () => likeMessage(thread, item), "heart");
     reaction.append(node("span", "", String(item.likes)));
@@ -493,7 +515,24 @@ function messageRow(thread, item) {
   const own = item.user.id === home.user.id;
   if (own) actions.append(button("Edit message", "small-icon", () => setContext("edit", item), "edit"));
   if (own || canManage(currentSpace())) actions.append(button("Delete message", "small-icon", () => confirmDelete(thread, item), "trash"));
-  entry.append(avatar(item.user.name, item.user.id), body, actions);
+  const user = item.user.id === home.user.id ? home.user : item.user;
+  const portrait = button(`Open profile for ${user.name}`, "message-portrait", () => openProfile(user.id));
+  portrait.setAttribute("aria-label", `Open profile for ${user.name}`);
+  portrait.replaceChildren(avatar(user.name, user.id, "", user.avatar));
+  entry.append(portrait, body, actions);
+  entry.addEventListener("keydown", event => {
+    if (event.target !== entry || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === "r") { event.preventDefault(); setContext("reply", item); }
+    if (event.key === "e" && own) { event.preventDefault(); setContext("edit", item); }
+    if (event.key === "Escape") $("compose-text").focus();
+    if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      const direction = event.key === "ArrowDown" ? "nextElementSibling" : "previousElementSibling";
+      let next = entry[direction];
+      if (next?.classList.contains("day-divider")) next = next[direction];
+      next?.focus();
+    }
+  });
   return entry;
 }
 
@@ -506,13 +545,17 @@ function renderTimeline(thread) {
   const output = document.createDocumentFragment();
   const messages = [...thread.items.values()].sort((a, b) => a.id - b.id);
   let date;
+  let previous;
   for (const item of messages) {
     const next = dateFormat.format(new Date(item.created * 1000));
     if (next !== date) {
       output.append(node("li", "day-divider", next));
       date = next;
+      previous = null;
     }
-    output.append(messageRow(thread, item));
+    const grouped = Boolean(previous && previous.user.id === item.user.id && item.created - previous.created < 420 && !item.reply_to && !item.edited);
+    output.append(messageRow(thread, item, grouped));
+    previous = item;
   }
   $("older-wrap").hidden = !thread.older;
   $("room-intro").hidden = thread.older;
@@ -616,8 +659,9 @@ async function likeMessage(thread, item) {
   } catch (error) { toast(error.message); }
 }
 
-function dialog(title, children) {
+function dialog(title, children, presentation = "") {
   $("dialog-title").textContent = title;
+  $("dialog").className = presentation;
   $("dialog-content").replaceChildren(...children);
   if (! $("dialog").open) $("dialog").showModal();
 }
@@ -675,7 +719,10 @@ async function renderDetails(thread) {
   about.append(node("h3", "", space ? "Room topic" : "Direct message"),
     node("p", "", thread.room.topic || (space ? "No topic has been set." : `Only you and ${thread.room.name} can see this conversation.`)));
   $("details-content").replaceChildren(about);
-  if (!space) return;
+  if (!space) {
+    if (thread.room.peer_id) about.append(button("View profile", "secondary", () => openProfile(thread.room.peer_id)));
+    return;
+  }
   const block = node("section", "detail-block");
   block.append(node("h3", "", "Your access"), node("p", "", ({
     owner: "Owner · Manage rooms, invitations, members, and exports.",
@@ -698,8 +745,8 @@ async function renderDetails(thread) {
     for (const member of members) {
       const row = node("div", "member-row");
       const meta = node("div", "member-meta");
-      meta.append(node("span", "member-label", member.user.name), node("span", "member-role", member.role));
-      row.append(avatar(member.user.name, member.user.id, "mini"), meta);
+      meta.append(button(member.user.name, "member-label member-name", () => openProfile(member.user.id)), node("span", "member-role", member.role));
+      row.append(avatar(member.user.name, member.user.id, "mini", member.user.avatar), meta);
       if (member.user.id !== home.user.id) {
         row.append(button(`Message ${member.user.name}`, "small-icon", () => openDirect(member.user.handle), "chat"));
         if (member.role !== "owner" && (space.role === "owner" || (space.role === "moderator" && member.role === "member"))) {
@@ -876,18 +923,6 @@ function showSearch() {
   query.focus();
 }
 
-function showProfile() {
-  formDialog("Your profile", [{ name: "name", label: "Display name", max: 50, value: home.user.name }],
-    "Save profile", async data => {
-      home.user = await api("/profile", "PATCH", data);
-      renderSidebar();
-      toast("Profile saved.");
-    }, `@${home.user.handle}`, [button("Sign out", "secondary", async () => {
-      try { await api("/logout", "POST", {}); showAuth(); }
-      catch (error) { toast(error.message); }
-    })]);
-}
-
 $("sign-in-tab").addEventListener("click", () => changeAuth("login"));
 $("register-tab").addEventListener("click", () => changeAuth("register"));
 $("auth-form").addEventListener("submit", async event => {
@@ -902,7 +937,9 @@ $("auth-form").addEventListener("submit", async event => {
   finally { $("auth-submit").disabled = false; }
 });
 $("home-button").addEventListener("click", showWelcome);
-$("profile-button").addEventListener("click", showProfile);
+$("profile-button").addEventListener("click", () => { if (home) openProfile(home.user.id); });
+$("settings-button").addEventListener("click", () => showSettings("profile"));
+$("switch-button").addEventListener("click", quickSwitch);
 $("join-button").addEventListener("click", joinCommunity);
 $("create-button").addEventListener("click", createCommunity);
 $("room-button").addEventListener("click", createRoom);
@@ -942,4 +979,5 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("online", () => { if (current) sync(current); });
 setInterval(() => { if (home && !document.hidden) refreshHome().catch(() => {}); }, 8000);
+initExperience();
 launch();

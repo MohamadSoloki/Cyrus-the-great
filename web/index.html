@@ -7,6 +7,7 @@
   <title>Cyrus</title>
   <link rel="icon" href="/cyrus.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
+  <script src="/experience.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -42,6 +43,7 @@
       <button id="nav-toggle" class="icon-button mobile-nav" type="button" aria-label="Show conversations" aria-controls="sidebar" aria-expanded="false" data-icon="menu"></button>
       <button class="brand brand-button" id="home-button" type="button"><img src="/cyrus.svg" alt="" width="34" height="34"><span>Cyrus</span></button>
       <div class="top-tools">
+        <button id="switch-button" class="tool-button quick-switch" type="button" aria-label="Find a conversation" title="Find a conversation"><span data-icon="search"></span><span class="tool-label">Jump to</span><kbd>Ctrl K</kbd></button>
         <div id="connection-wrap" class="connection"><span class="status-dot"></span><span id="connection">Ready</span></div>
         <button id="profile-button" class="profile-button" type="button" aria-label="Your profile"><span class="avatar mini" id="profile-avatar"></span><span id="profile-name"></span><span data-icon="chevron"></span></button>
       </div>
@@ -64,7 +66,7 @@
             <div class="nav-list" id="direct-list"></div>
           </section>
         </div>
-        <footer class="sidebar-footer"><span data-icon="server"></span><span id="instance-label"></span></footer>
+        <footer class="sidebar-footer"><span data-icon="server"></span><span id="instance-label"></span><button id="settings-button" type="button" class="icon-button" aria-label="User settings" title="User settings" data-icon="settings"></button></footer>
       </aside>
 
       <main class="conversation" id="main">
@@ -101,7 +103,15 @@
           <div class="composer-wrap">
             <form id="composer" class="composer">
               <div id="composer-context" class="composer-context" hidden><span data-icon="reply"></span><span id="composer-context-text"></span><button type="button" class="small-icon" id="cancel-context" aria-label="Cancel reply or edit" data-icon="x"></button></div>
+              <div id="formatting" class="formatting" role="group" aria-label="Message formatting" hidden>
+                <button class="small-icon" type="button" data-format="bold" aria-label="Bold" title="Bold"><strong>B</strong></button>
+                <button class="small-icon" type="button" data-format="italic" aria-label="Italic" title="Italic"><em>I</em></button>
+                <button class="small-icon" type="button" data-format="code" aria-label="Inline code" title="Inline code" data-icon="code"></button>
+                <button class="small-icon" type="button" data-format="quote" aria-label="Quote" title="Quote">❞</button>
+                <button class="small-icon" type="button" data-format="spoiler" aria-label="Spoiler" title="Spoiler" data-icon="eye"></button>
+              </div>
               <div class="composer-entry">
+                <button id="format-toggle" class="icon-button" type="button" aria-label="Show formatting" aria-controls="formatting" aria-expanded="false" title="Formatting" data-icon="type"></button>
                 <label class="sr-only" for="compose-text">Message</label>
                 <textarea id="compose-text" name="message" rows="1" maxlength="4000" required placeholder="Write a message…"></textarea>
                 <button class="primary send-button" type="submit" id="send-button"><span id="send-label">Send</span><span data-icon="send"></span></button>

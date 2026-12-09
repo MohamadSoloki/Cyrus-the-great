@@ -8,6 +8,20 @@ CREATE TABLE IF NOT EXISTS users (
     name TEXT NOT NULL,
     password TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS profiles (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    style TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS profile_media (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL CHECK (kind IN ('avatar', 'banner')),
+    revision TEXT NOT NULL,
+    png BLOB NOT NULL,
+    PRIMARY KEY (user_id, kind)
+);
+CREATE VIEW IF NOT EXISTS public_users AS
+    SELECT u.id,u.handle,u.name, m.revision AS avatar
+    FROM users u LEFT JOIN profile_media m ON m.user_id=u.id AND m.kind='avatar';
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),

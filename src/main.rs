@@ -1,4 +1,5 @@
 mod api;
+mod profile;
 mod store;
 
 use axum::{
@@ -148,7 +149,7 @@ async fn browser_boundary(
         HeaderValue::from_static("no-referrer"),
     );
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     ));
     Ok(response)
 }
@@ -180,6 +181,15 @@ fn router(app: App) -> Router {
             get(|| async {
                 asset(
                     include_str!("../web/app.js"),
+                    "text/javascript; charset=utf-8",
+                )
+            }),
+        )
+        .route(
+            "/experience.js",
+            get(|| async {
+                asset(
+                    include_str!("../web/experience.js"),
                     "text/javascript; charset=utf-8",
                 )
             }),
