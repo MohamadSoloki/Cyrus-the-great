@@ -2,6 +2,7 @@ package app.cyrus.chat;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -14,6 +15,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -24,6 +26,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -286,8 +289,33 @@ public final class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WorkspaceNavigation());
         web.setWebChromeClient(new WorkspaceChrome());
+        web.setDownloadListener((url, agent, disposition, mime, length) -> saveAttachment(url, disposition));
         workspace.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
         web.loadUrl(origin + "/");
+    }
+
+    private void saveAttachment(String url, String disposition) {
+        if (!isWorkspaceOpen() || !ServerAddress.matches(origin, url)) return;
+        Uri uri = Uri.parse(url);
+        String path = uri.getPath();
+        if (path == null || !path.matches("/api/rooms/[0-9]+/messages/[0-9]+/file")
+                || uri.getQuery() != null) return;
+        String cookies = CookieManager.getInstance().getCookie(url);
+        if (cookies == null || cookies.isEmpty()) return;
+        String name = URLUtil.guessFileName(url, disposition, null).replaceAll("[/\\\\\\p{Cntrl}]", "_");
+        DownloadManager.Request request = new DownloadManager.Request(uri)
+            .addRequestHeader("Cookie", cookies)
+            .setTitle(name)
+            .setMimeType("application/octet-stream")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            }
+            getSystemService(DownloadManager.class).enqueue(request);
+        } catch (IllegalArgumentException | IllegalStateException | SecurityException exception) {
+            Toast.makeText(this, "Could not start the download.", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private final class WorkspaceNavigation extends WebViewClient {
@@ -364,15 +392,17 @@ public final class MainActivity extends Activity {
 
         @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             if (pendingImage != null || view != web || !isWorkspaceOpen()) return false;
+            boolean imagesOnly = params.getAcceptTypes().length > 0;
+            for (String type : params.getAcceptTypes()) imagesOnly &= type.startsWith("image/");
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("image/*");
+                .setType(imagesOnly ? "image/*" : "*/*");
             try {
                 pendingImage = callback;
                 startActivityForResult(picker, PICK_IMAGE);
             } catch (ActivityNotFoundException exception) {
                 finishImagePick(null);
-                Toast.makeText(MainActivity.this, "No image picker is available.", Toast.LENGTH_SHORT).show();
+                Toast.makeText(MainActivity.this, "No file picker is available.", Toast.LENGTH_SHORT).show();
             }
             return true;
         }

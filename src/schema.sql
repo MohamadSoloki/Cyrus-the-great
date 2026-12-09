@@ -73,6 +73,12 @@ CREATE TABLE IF NOT EXISTS messages (
     UNIQUE(room_id, user_id, nonce)
 );
 CREATE INDEX IF NOT EXISTS message_history ON messages(room_id, id DESC);
+CREATE TABLE IF NOT EXISTS message_files (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    image_type TEXT,
+    data BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS reactions (
     message_id INTEGER NOT NULL REFERENCES messages(id),
     user_id INTEGER NOT NULL REFERENCES users(id),

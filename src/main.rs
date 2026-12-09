@@ -79,6 +79,7 @@ struct App {
     origin: Arc<str>,
     authority: Arc<str>,
     passwords: Arc<Semaphore>,
+    uploads: Arc<Semaphore>,
     updater: Arc<update::Updater>,
     voice: Arc<voice::Hub>,
     shutdown: Arc<Notify>,
@@ -135,12 +136,19 @@ async fn browser_boundary(
     if matches!(
         *request.method(),
         Method::POST | Method::PATCH | Method::PUT
-    ) && !headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.split(';').next() == Some("application/json"))
-    {
-        return Err(Error::bad("Send this request as JSON."));
+    ) {
+        let media_type = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next());
+        let upload = request.method() == Method::POST
+            && request.uri().path().starts_with("/api/rooms/")
+            && request.uri().path().ends_with("/messages/file")
+            && media_type == Some("multipart/form-data")
+            && headers.contains_key(header::ORIGIN);
+        if media_type != Some("application/json") && !upload {
+            return Err(Error::bad("Unsupported request content type."));
+        }
     }
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
@@ -186,6 +194,15 @@ fn router(app: App) -> Router {
             get(|| async {
                 asset(
                     include_str!("../web/app.js"),
+                    "text/javascript; charset=utf-8",
+                )
+            }),
+        )
+        .route(
+            "/outbox.js",
+            get(|| async {
+                asset(
+                    include_str!("../web/outbox.js"),
                     "text/javascript; charset=utf-8",
                 )
             }),
@@ -354,6 +371,7 @@ async fn start() -> std::result::Result<(), Box<dyn std::error::Error>> {
         origin: origin.as_str().into(),
         authority,
         passwords: Arc::new(Semaphore::new(4)),
+        uploads: Arc::new(Semaphore::new(4)),
         updater: Arc::new(update::Updater::new(update_enabled, origin.clone())),
         voice: Arc::new(voice::Hub::from_env()?),
         shutdown: shutdown.clone(),

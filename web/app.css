@@ -388,6 +388,19 @@ dialog::backdrop { background: var(--overlay); }
 [data-density="compact"] .message-byline { min-height: 0; }
 [data-density="compact"] .day-divider { margin-block: 9px; }
 
+.send-state, .attachment-size { font-size: 11px; color: var(--muted); }
+.outgoing-message .message-body { min-width: 0; }
+.outbox-actions { display: flex; flex-wrap: wrap; gap: 2px 6px; }
+.outbox-actions .text-button { padding-inline: 5px; }
+.attachment-name, #attachment-draft-name { overflow-wrap: anywhere; min-width: 0; }
+.attachment-card {
+  display: grid; width: fit-content; max-width: 100%; gap: 3px; margin-block: 5px;
+  padding: 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--tint);
+}
+.attachment-preview { max-width: min(320px, 100%); max-height: 280px; object-fit: contain; border-radius: 5px; }
+.attachment-download { display: flex; align-items: center; gap: 6px; font-size: 13px; overflow-wrap: anywhere; }
+.attachment-download svg { width: 14px; height: 14px; }
+
 .profile-popover { width: min(390px, calc(100vw - 24px)); }
 .identity-card { --palette-a: #244e41; --palette-b: #98cbb1; position: relative; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--aside); color: var(--ink); }
 .identity-card[data-palette="ember"] { --palette-a: #622e32; --palette-b: #f4a476; }

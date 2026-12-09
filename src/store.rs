@@ -50,11 +50,27 @@ pub struct Message {
     pub reply_preview: Option<String>,
     pub likes: i64,
     pub liked: bool,
+    pub send_id: Option<String>,
+    pub file: Option<MessageFileInfo>,
+}
+
+#[derive(Serialize)]
+pub struct MessageFileInfo {
+    pub name: String,
+    pub image_type: Option<String>,
+    pub size: i64,
+}
+
+pub struct MessageFile {
+    pub name: String,
+    pub image_type: Option<String>,
+    pub data: Vec<u8>,
 }
 
 #[derive(Serialize)]
 pub struct Snapshot {
     pub revision: i64,
+    pub read_through: Option<i64>,
     pub older: bool,
     pub messages: Vec<Message>,
 }
@@ -62,17 +78,21 @@ pub struct Snapshot {
 #[derive(Serialize)]
 pub struct Updates {
     pub revision: i64,
+    pub read_through: Option<i64>,
     pub reset: bool,
     pub messages: Vec<Message>,
 }
 
 const MESSAGE_QUERY: &str = "
     SELECT m.id, u.id, u.handle, u.name, u.avatar, m.content, m.created, m.edited, m.reply_to,
-        substr(reply.content, 1, 120),
+        substr(COALESCE(NULLIF(reply.content, ''), rf.name), 1, 120),
         (SELECT COUNT(*) FROM reactions WHERE message_id=m.id),
-        EXISTS(SELECT 1 FROM reactions WHERE message_id=m.id AND user_id=?1)
+        EXISTS(SELECT 1 FROM reactions WHERE message_id=m.id AND user_id=?1),
+        CASE WHEN m.user_id=?1 THEN m.nonce END, f.name, f.image_type, length(f.data)
     FROM messages m JOIN public_users u ON u.id=m.user_id
-    LEFT JOIN messages reply ON reply.id=m.reply_to";
+    LEFT JOIN messages reply ON reply.id=m.reply_to
+    LEFT JOIN message_files rf ON rf.message_id=reply.id
+    LEFT JOIN message_files f ON f.message_id=m.id";
 
 pub fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
@@ -95,6 +115,14 @@ impl User {
 
 impl Message {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let file = match row.get::<_, Option<String>>(13)? {
+            Some(name) => Some(MessageFileInfo {
+                name,
+                image_type: row.get(14)?,
+                size: row.get(15)?,
+            }),
+            None => None,
+        };
         Ok(Self {
             id: row.get(0)?,
             user: User::at(row, 1)?,
@@ -105,6 +133,8 @@ impl Message {
             reply_preview: row.get(9)?,
             likes: row.get(10)?,
             liked: row.get(11)?,
+            send_id: row.get(12)?,
+            file,
         })
     }
 }
@@ -231,14 +261,33 @@ pub fn message(db: &Connection, user: i64, id: i64) -> Result<Message> {
 }
 
 pub fn snapshot(db: &Connection, room: i64, user: i64, before: Option<i64>) -> Result<Snapshot> {
+    message_page(db, room, user, before, false)
+}
+
+pub fn shared_files(
+    db: &Connection,
+    room: i64,
+    user: i64,
+    before: Option<i64>,
+) -> Result<Snapshot> {
+    message_page(db, room, user, before, true)
+}
+
+fn message_page(
+    db: &Connection,
+    room: i64,
+    user: i64,
+    before: Option<i64>,
+    files: bool,
+) -> Result<Snapshot> {
     let (_, revision) = room_access(db, room, user)?;
     let mut statement = db.prepare(&format!(
         "{MESSAGE_QUERY} WHERE m.room_id=?2 AND m.id<?3 AND m.content IS NOT NULL
-         ORDER BY m.id DESC LIMIT ?4"
+         AND (?5=0 OR f.message_id IS NOT NULL) ORDER BY m.id DESC LIMIT ?4"
     ))?;
     let mut messages: Vec<_> = statement
         .query_map(
-            params![user, room, before.unwrap_or(i64::MAX), PAGE + 1],
+            params![user, room, before.unwrap_or(i64::MAX), PAGE + 1, files],
             Message::from_row,
         )?
         .collect::<rusqlite::Result<_>>()?;
@@ -247,6 +296,7 @@ pub fn snapshot(db: &Connection, room: i64, user: i64, before: Option<i64>) -> R
     messages.reverse();
     Ok(Snapshot {
         revision,
+        read_through: peer_read(db, room, user)?,
         older,
         messages,
     })
@@ -254,9 +304,11 @@ pub fn snapshot(db: &Connection, room: i64, user: i64, before: Option<i64>) -> R
 
 pub fn updates(db: &Connection, room: i64, user: i64, after: i64) -> Result<Updates> {
     let (_, revision) = room_access(db, room, user)?;
+    let read_through = peer_read(db, room, user)?;
     if after < 0 || after > revision || revision - after > MAX_EVENTS {
         return Ok(Updates {
             revision,
+            read_through,
             reset: true,
             messages: vec![],
         });
@@ -271,9 +323,22 @@ pub fn updates(db: &Connection, room: i64, user: i64, after: i64) -> Result<Upda
         .collect::<rusqlite::Result<_>>()?;
     Ok(Updates {
         revision,
+        read_through,
         reset: false,
         messages,
     })
+}
+
+fn peer_read(db: &Connection, room: i64, user: i64) -> Result<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT r.last_message FROM direct d JOIN reads r ON r.room_id=d.room_id
+         AND r.user_id=CASE WHEN d.first_user=?2 THEN d.second_user ELSE d.first_user END
+         WHERE d.room_id=?1",
+            params![room, user],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 fn event(tx: &Transaction<'_>, room: i64, message: i64) -> Result<()> {
@@ -297,12 +362,22 @@ pub struct Send {
     pub content: String,
     pub nonce: String,
     pub reply_to: Option<i64>,
+    pub file: Option<MessageFile>,
 }
 
 pub fn send(db: &mut Connection, room: i64, user: i64, input: Send, now: i64) -> Result<Message> {
     let tx = db.transaction()?;
     room_access(&tx, room, user)?;
-    let fingerprint = digest(&format!("{:?}\n{}", input.reply_to, input.content));
+    let fingerprint = match &input.file {
+        Some(file) => digest(&format!(
+            "attachment\n{:?}\n{:?}\n{:?}\n{:x}",
+            input.reply_to,
+            input.content,
+            file.name,
+            Sha256::digest(&file.data)
+        )),
+        None => digest(&format!("{:?}\n{}", input.reply_to, input.content)),
+    };
     if let Some((id, previous)) = tx
         .query_row(
             "SELECT id,send_digest FROM messages WHERE room_id=? AND user_id=? AND nonce=?",
@@ -341,10 +416,28 @@ pub fn send(db: &mut Connection, room: i64, user: i64, input: Send, now: i64) ->
         ],
         |r| r.get(0),
     )?;
+    if let Some(file) = input.file {
+        tx.execute(
+            "INSERT INTO message_files (message_id,name,image_type,data) VALUES (?,?,?,?)",
+            params![id, file.name, file.image_type, file.data],
+        )?;
+    }
     event(&tx, room, id)?;
     let result = message(&tx, user, id)?;
     tx.commit()?;
     Ok(result)
+}
+
+pub fn message_file(db: &Connection, room: i64, user: i64, id: i64) -> Result<MessageFile> {
+    room_access(db, room, user)?;
+    db.query_row(
+        "SELECT f.name,f.image_type,f.data FROM message_files f JOIN messages m ON m.id=f.message_id
+         WHERE m.room_id=? AND m.id=? AND m.content IS NOT NULL",
+        params![room, id],
+        |r| Ok(MessageFile { name: r.get(0)?, image_type: r.get(1)?, data: r.get(2)? }),
+    )
+    .optional()?
+    .ok_or(Error::not_found("File not found."))
 }
 
 pub enum Change {
@@ -390,6 +483,7 @@ pub fn change(
                 )?;
             }
             tx.execute("DELETE FROM reactions WHERE message_id=?", [id])?;
+            tx.execute("DELETE FROM message_files WHERE message_id=?", [id])?;
             tx.execute(
                 "UPDATE messages SET content=NULL,edited=? WHERE id=?",
                 params![now, id],
@@ -414,22 +508,24 @@ pub fn change(
 pub fn search(db: &Connection, room: i64, user: i64, query: &str) -> Result<Vec<Message>> {
     room_access(db, room, user)?;
     let mut statement = db.prepare(&format!(
-        "{MESSAGE_QUERY} WHERE m.room_id=?2 AND instr(lower(m.content),lower(?3))>0
+        "{MESSAGE_QUERY} WHERE m.room_id=?2 AND m.content IS NOT NULL
+         AND (instr(lower(m.content),lower(?3))>0 OR instr(lower(f.name),lower(?3))>0)
          ORDER BY m.id DESC LIMIT 50"
     ))?;
     let rows = statement.query_map(params![user, room, query], Message::from_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn read(db: &Connection, room: i64, user: i64, through: i64) -> Result<()> {
-    room_access(db, room, user)?;
-    db.execute(
+pub fn read(db: &Connection, room: i64, user: i64, through: i64) -> Result<bool> {
+    let (space, _) = room_access(db, room, user)?;
+    let changed = db.execute(
         "INSERT INTO reads(room_id,user_id,last_message)
          SELECT ?1,?2,id FROM messages WHERE id=?3 AND room_id=?1
-         ON CONFLICT(room_id,user_id) DO UPDATE SET last_message=MAX(last_message,excluded.last_message)",
+         ON CONFLICT(room_id,user_id) DO UPDATE SET last_message=excluded.last_message
+         WHERE excluded.last_message > last_message",
         params![room, user, through],
     )?;
-    Ok(())
+    Ok(space.is_none() && changed > 0)
 }
 
 #[cfg(test)]
@@ -453,6 +549,7 @@ mod tests {
             content: content.into(),
             nonce: "example".into(),
             reply_to: None,
+            file: None,
         };
         let first = send(&mut db, 1, 1, input("Hello"), 10).unwrap();
         let retry = send(&mut db, 1, 1, input("Hello"), 11).unwrap();

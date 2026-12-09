@@ -37,7 +37,7 @@ The APK is a client for a [shared Cyrus instance](#share-an-instance). The phone
 
 - Create a **Voice** room to talk, turn on your camera, or share your screen and its audio. Audio sharing depends on the source and browser.
 
-Export is available to community owners. File attachments, community import, and Discord account integration remain outside this release.
+Export is available to community owners. Use the paperclip to send an image or file up to 16 MiB per message. Open **Shared files** in the conversation details to find older attachments. New messages are saved to the device's send queue until Cyrus confirms them, and direct conversations show when the other person has read a message. If a browser cannot load Cyrus while disconnected, reopen it once the server is reachable to resume the queue.
 
 ### Themes
 

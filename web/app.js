@@ -12,6 +12,7 @@ const paths = {
   panel: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M14 5v14"/>',
   x: '<path d="m6 6 12 12M18 6 6 18"/>',
   send: '<path d="m3 4 18 8-18 8 3-8-3-8Zm3 8h15"/>',
+  clip: '<path d="m8 13 6-6a2 2 0 0 1 3 3l-8 8a4 4 0 0 1-6-6l9-9"/>',
   reply: '<path d="m9 10-5 5 5 5M4 15h11a4 4 0 0 0 4-4V5"/>',
   heart: '<path d="M20.5 9c0 3-4.1 5.9-8.5 9.5C7.6 14.9 3.5 12 3.5 9a4 4 0 0 1 8.5-.9A4 4 0 0 1 20.5 9Z"/>',
   edit: '<path d="m5 15-1 5 5-1L20 8l-4-4L5 15Zm9-9 4 4"/>',
@@ -173,6 +174,7 @@ function showAuth() {
   navRefresh = null;
   selectedSpace = null;
   drafts.clear();
+  outgoing.clear();
   if ($("dialog").open) $("dialog").close();
   $("workspace").hidden = true;
   $("update-button").hidden = true;
@@ -194,6 +196,7 @@ async function launch() {
   try {
     home = await api("/home");
     showWorkspace();
+    await restoreOutbox(home.user.id);
     const saved = readLastRoom();
     const room = home.rooms.find(item => item.id === saved) || home.rooms[0];
     if (room) await openRoom(room.id);
@@ -339,7 +342,7 @@ async function openRoom(id) {
   const thread = {
     room, controller: new AbortController(), items: new Map(), revision: null, older: false,
     socket: null, retry: null, delay: 500, readTimer: null, lastRead: 0,
-    syncing: false, pendingSync: false, loadingOlder: false, context: null, sendPending: false,
+    syncing: false, pendingSync: false, loadingOlder: false, context: null, sendPending: false, readThrough: null,
   };
   current = thread;
   selectedSpace = room.space_id;
@@ -390,6 +393,7 @@ function connect(thread) {
     status("Connected");
     if (resumed) refreshHome().catch(() => {});
     sync(thread);
+    wakeOutbox();
   });
   socket.addEventListener("message", event => {
     if (current !== thread) return;
@@ -445,7 +449,7 @@ async function sync(thread) {
       const initial = thread.revision === null;
       let payload = initial ? null : await api(`${path}/events?after=${thread.revision}`, "GET", undefined, thread.controller.signal);
       if (current !== thread) return;
-      if (!initial && !payload.reset && payload.revision === thread.revision) continue;
+      if (!initial && !payload.reset && payload.revision === thread.revision && payload.read_through === thread.readThrough) continue;
       const stick = initial || nearBottom();
       const previousNewest = Math.max(0, ...thread.items.keys());
       if (initial || payload.reset) {
@@ -462,9 +466,10 @@ async function sync(thread) {
       }
       for (const item of thread.items.values()) {
         const reply = changes.get(item.reply_to);
-        if (reply) item.reply_preview = reply.content?.slice(0, 120) ?? null;
+        if (reply) item.reply_preview = reply.content === null ? null : (reply.content || reply.file?.name)?.slice(0, 120);
       }
       thread.revision = payload.revision;
+      thread.readThrough = payload.read_through;
       renderTimeline(thread);
       if (stick) scrollBottom();
       scheduleRead(thread);
@@ -517,6 +522,10 @@ function messageRow(thread, item, grouped) {
   time.dateTime = stamp.toISOString();
   byline.append(button(item.user.name, "message-author", () => openProfile(item.user.id)), time);
   if (item.edited) byline.append(node("span", "edited", "edited"));
+  if (!thread.room.space_id && item.user.id === home.user.id) {
+    const read = thread.readThrough >= item.id;
+    byline.append(node("span", "send-state", read ? "Read" : "Sent"));
+  }
   body.append(byline);
   if (item.reply_to) {
     const parent = thread.items.get(item.reply_to);
@@ -524,9 +533,12 @@ function messageRow(thread, item, grouped) {
     preview.append(node("span", "", parent?.content || item.reply_preview || "Original message unavailable"));
     body.append(preview);
   }
-  const copy = node("div", "message-copy");
-  copy.append(formatText(item.content));
-  body.append(copy);
+  if (item.content) {
+    const copy = node("div", "message-copy");
+    copy.append(formatText(item.content));
+    body.append(copy);
+  }
+  if (item.file) body.append(attachmentCard(thread.room.id, item));
   if (item.likes) {
     const reaction = button(item.liked ? "Remove like" : "Like message", "like-chip", () => likeMessage(thread, item), "heart");
     reaction.append(node("span", "", String(item.likes)));
@@ -562,6 +574,29 @@ function messageRow(thread, item, grouped) {
   return entry;
 }
 
+function attachmentCard(room, item) {
+  const file = item.file;
+  const path = `/api/rooms/${room}/messages/${item.id}/file`;
+  const card = node("div", "attachment-card");
+  if (file.image_type) {
+    const image = node("img", "attachment-preview");
+    image.alt = file.name;
+    image.src = `${path}?preview=true`;
+    image.loading = "lazy";
+    image.addEventListener("error", () => { image.hidden = true; });
+    card.append(image);
+  }
+  const link = node("a", "attachment-download", file.name);
+  link.href = path;
+  link.download = file.name;
+  link.setAttribute("aria-label", `Download ${file.name}`);
+  const size = file.size < 1024 ? `${file.size} B` : file.size < 1024 * 1024
+    ? `${(file.size / 1024).toFixed(1)} KiB` : `${(file.size / (1024 * 1024)).toFixed(1)} MiB`;
+  link.prepend(icon("update"));
+  card.append(link, node("span", "attachment-size", size));
+  return card;
+}
+
 function renderTimeline(thread) {
   if (current !== thread) return;
   const list = $("messages");
@@ -583,6 +618,7 @@ function renderTimeline(thread) {
     output.append(messageRow(thread, item, grouped));
     previous = item;
   }
+  for (const entry of pendingMessages(thread)) output.append(pendingRow(entry));
   $("older-wrap").hidden = !thread.older;
   $("room-intro").hidden = thread.older;
   list.replaceChildren(output);
@@ -613,6 +649,10 @@ function resizeComposer() {
 
 function refreshComposer() {
   const context = current?.context;
+  const file = context?.type === "edit" ? null : drafts.get(current?.room.id)?.file;
+  $("attachment-draft").hidden = !file;
+  $("attachment-draft-name").textContent = file?.name || "";
+  $("attach-button").disabled = context?.type === "edit";
   $("composer-context").hidden = !context;
   $("composer-context-text").textContent = !context ? "" : context.type === "edit"
     ? "Editing your message"
@@ -642,33 +682,32 @@ async function sendMessage(event) {
   event.preventDefault();
   const thread = current;
   const content = $("compose-text").value.trim();
-  if (!thread || thread.sendPending || !content) return;
+  const context = thread?.context;
+  const draft = drafts.get(thread?.room.id);
+  const file = context?.type === "edit" ? null : draft?.file;
+  if (!thread || thread.sendPending || (!content && !file)) return;
   thread.sendPending = true;
   $("send-button").disabled = true;
   $("composer-error").textContent = "";
-  const context = thread.context;
   const path = `/rooms/${thread.room.id}/messages`;
   try {
     if (context?.type === "edit") {
       await api(`${path}/${context.item.id}`, "PATCH", { content });
     } else {
       const replyTo = context?.item.id ?? null;
-      const previous = drafts.get(thread.room.id);
-      const nonce = previous?.sentContent === content && previous.replyTo === replyTo ? previous.nonce : crypto.randomUUID();
-      drafts.set(thread.room.id, { content: $("compose-text").value, sentContent: content, replyTo, nonce });
-      await api(path, "POST", { content, reply_to: replyTo, nonce });
-      if (drafts.get(thread.room.id)?.nonce === nonce) {
-        if (drafts.get(thread.room.id).content.trim() === content) drafts.delete(thread.room.id);
-      }
+      await enqueueMessage(thread.room.id, home.user.id, content, replyTo, file);
+      if (drafts.get(thread.room.id) === draft) drafts.delete(thread.room.id);
+      wakeOutbox();
     }
     thread.context = null;
     if (thread !== current) return;
     $("compose-text").value = drafts.get(thread.room.id)?.content || "";
     refreshComposer();
-    await sync(thread);
-    if (current === thread && context?.type !== "edit") scrollBottom();
+    if (context?.type === "edit") await sync(thread);
+    else { renderTimeline(thread); scrollBottom(); }
   } catch (error) {
-    if (current === thread) $("composer-error").textContent = error.message;
+    if (current === thread) $("composer-error").textContent = context?.type === "edit"
+      ? error.message : "Cyrus could not save this message on this device. Try sending again.";
   } finally {
     thread.sendPending = false;
     if (current === thread) {
@@ -749,6 +788,9 @@ async function renderDetails(thread) {
   about.append(node("h3", "", space ? "Room topic" : "Direct message"),
     node("p", "", thread.room.topic || (space ? "No topic has been set." : `Only you and ${thread.room.name} can see this conversation.`)));
   $("details-content").replaceChildren(about);
+  if (!thread.room.voice) {
+    about.append(button("Shared files", "secondary", () => showSharedFiles(thread)));
+  }
   if (!space) {
     if (thread.room.peer_id) about.append(button("View profile", "secondary", () => openProfile(thread.room.peer_id)));
     return;
@@ -789,6 +831,35 @@ async function renderDetails(thread) {
   } catch (error) {
     if (block.isConnected) block.append(node("p", "form-error", error.message));
   }
+}
+
+function showSharedFiles(thread) {
+  const content = node("div", "shared-files");
+  const status = node("p", "detail-copy");
+  status.setAttribute("role", "status");
+  let before;
+  const more = button("Load older files", "secondary", load);
+  more.hidden = true;
+  async function load() {
+    more.disabled = true;
+    status.textContent = "Loading files…";
+    try {
+      const path = `/rooms/${thread.room.id}/files`;
+      const page = await api(before ? `${path}?before=${before}` : path);
+      if (!content.isConnected) return;
+      for (const message of [...page.messages].reverse()) {
+        content.append(attachmentCard(thread.room.id, message));
+      }
+      if (page.messages.length) before = page.messages[0].id;
+      status.textContent = before ? "" : "No files have been shared in this conversation.";
+      more.hidden = !page.older;
+    } catch (error) {
+      status.textContent = error.message;
+      more.hidden = false;
+    } finally { more.disabled = false; }
+  }
+  dialog("Shared files", [content, status, more]);
+  load();
 }
 
 function createCommunity() {
@@ -945,7 +1016,7 @@ function showSearch() {
           } else jumpTo(match.id);
         });
         element.append(node("strong", "", `${match.user.name} · ${dateFormat.format(new Date(match.created * 1000))}`),
-          node("span", "", match.content.slice(0, 170)));
+          node("span", "", (match.content || match.file?.name || "").slice(0, 170)));
         results.append(element);
       }
     } catch (error) { results.replaceChildren(node("p", "form-error", error.message)); }
@@ -985,6 +1056,25 @@ $("older-button").addEventListener("click", () => { if (current) olderMessages(c
 $("cancel-context").addEventListener("click", clearContext);
 $("timeline").addEventListener("scroll", () => { if (current) scheduleRead(current); });
 $("composer").addEventListener("submit", sendMessage);
+$("attach-button").addEventListener("click", () => $("attachment-input").click());
+$("attachment-input").addEventListener("change", event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!current || !file || current.context?.type === "edit") return;
+  $("composer-error").textContent = "";
+  if (file.size > MAX_ATTACHMENT) {
+    $("composer-error").textContent = "Files can be up to 16 MiB.";
+    return;
+  }
+  drafts.set(current.room.id, { ...drafts.get(current.room.id), file });
+  refreshComposer();
+});
+$("remove-attachment").addEventListener("click", () => {
+  if (!current) return;
+  drafts.set(current.room.id, { ...drafts.get(current.room.id), file: null });
+  refreshComposer();
+  $("attach-button").focus();
+});
 
 for (const [action, listener] of Object.entries({ create: createCommunity, join: joinCommunity, direct: directMessage })) {
   $("welcome").querySelector(`[data-action="${action}"]`).addEventListener("click", listener);
@@ -1009,7 +1099,7 @@ document.addEventListener("visibilitychange", () => {
     if (current) { sync(current); scheduleRead(current); }
   }
 });
-window.addEventListener("online", () => { if (current) sync(current); });
+window.addEventListener("online", () => { if (current) sync(current); wakeOutbox(); });
 setInterval(() => { if (home && !document.hidden) refreshHome().catch(() => {}); }, 8000);
 initExperience();
 initVoice();

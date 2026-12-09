@@ -5,7 +5,9 @@ use argon2::{
 };
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State, WebSocketUpgrade, ws},
+    extract::{
+        DefaultBodyLimit, FromRequestParts, Multipart, Path, Query, State, WebSocketUpgrade, ws,
+    },
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
@@ -18,6 +20,7 @@ use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
 const SESSION_AGE: i64 = 14 * 24 * 60 * 60;
+const MAX_FILE: usize = 16 * 1024 * 1024;
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -46,10 +49,16 @@ pub fn routes() -> Router<App> {
         .route("/spaces/{space}/export", get(export_space))
         .route("/direct", post(open_direct))
         .route("/rooms/{room}/history", get(history))
+        .route("/rooms/{room}/files", get(shared_files))
         .route("/rooms/{room}/events", get(events))
         .route("/rooms/{room}/search", get(search))
         .route("/rooms/{room}/read", post(read_room))
         .route("/rooms/{room}/messages", post(send))
+        .route(
+            "/rooms/{room}/messages/file",
+            post(send_file).layer(DefaultBodyLimit::max(MAX_FILE + 32 * 1024)),
+        )
+        .route("/rooms/{room}/messages/{id}/file", get(download_file))
         .route("/rooms/{room}/messages/{id}", patch(edit).delete(delete))
         .route("/rooms/{room}/messages/{id}/like", post(like))
         .route("/rooms/{room}/live", get(live))
@@ -691,6 +700,18 @@ async fn history(
     .await
 }
 
+async fn shared_files(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+    Query(input): Query<History>,
+) -> Result<Json<store::Snapshot>> {
+    auth.run(&app, move |db, user| {
+        Ok(Json(store::shared_files(db, room, user.id, input.before)?))
+    })
+    .await
+}
+
 async fn events(
     State(app): State<App>,
     auth: Auth,
@@ -722,10 +743,14 @@ async fn read_room(
     Path(room): Path<i64>,
     Json(input): Json<Read>,
 ) -> Result<StatusCode> {
-    auth.run(&app, move |db, user| {
-        store::read(db, room, user.id, input.through)
-    })
-    .await?;
+    let notify = auth
+        .run(&app, move |db, user| {
+            store::read(db, room, user.id, input.through)
+        })
+        .await?;
+    if notify {
+        app.signal(Signal::Room(room));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -734,6 +759,7 @@ struct SendInput {
     content: String,
     nonce: String,
     reply_to: Option<i64>,
+    sender: Option<i64>,
 }
 #[derive(Deserialize)]
 struct Edit {
@@ -750,27 +776,177 @@ async fn send(
     Path(room): Path<i64>,
     Json(input): Json<SendInput>,
 ) -> Result<Json<store::Message>> {
-    let content = text(
-        input.content,
-        4_000,
-        "Write a message up to 4,000 characters.",
-    )?;
+    publish_message(app, auth, room, input, None).await
+}
+
+async fn publish_message(
+    app: App,
+    auth: Auth,
+    room: i64,
+    input: SendInput,
+    file: Option<store::MessageFile>,
+) -> Result<Json<store::Message>> {
+    let content = if file.is_some() && input.content.trim().is_empty() {
+        String::new()
+    } else {
+        text(
+            input.content,
+            4_000,
+            "Write a message up to 4,000 characters.",
+        )?
+    };
     let nonce = Uuid::parse_str(&input.nonce)
         .map_err(|_| Error::bad("A valid send ID is required."))?
         .simple()
         .to_string();
+    let sender = input.sender;
     let input = store::Send {
         content,
         nonce,
         reply_to: input.reply_to,
+        file,
     };
     let result = auth
         .run(&app, move |db, user| {
+            if sender.is_some_and(|id| id != user.id) {
+                return Err(Error::forbidden(
+                    "Sign back in to the account that queued this message.",
+                ));
+            }
             store::send(db, room, user.id, input, now())
         })
         .await?;
     app.signal(Signal::Room(room));
     Ok(Json(result))
+}
+
+async fn send_file(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+    mut parts: Multipart,
+) -> Result<Json<store::Message>> {
+    let _upload = app.uploads.clone().try_acquire_owned().map_err(|_| {
+        Error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Cyrus is processing other uploads. Try again shortly.",
+        )
+    })?;
+    auth.run(&app, move |db, user| store::room_access(db, room, user.id))
+        .await?;
+    let mut message = None;
+    let mut file = None;
+    while let Some(part) = parts
+        .next_field()
+        .await
+        .map_err(|_| Error::bad("Invalid upload or file exceeds 16 MiB."))?
+    {
+        match part.name() {
+            Some("message") if message.is_none() => {
+                let bytes = part
+                    .bytes()
+                    .await
+                    .map_err(|_| Error::bad("Could not read the message."))?;
+                if bytes.len() > 24 * 1024 {
+                    return Err(Error::bad("The message is too long."));
+                }
+                message = Some(
+                    serde_json::from_slice::<SendInput>(&bytes)
+                        .map_err(|_| Error::bad("Invalid message."))?,
+                );
+            }
+            Some("file") if file.is_none() => {
+                let name = part
+                    .file_name()
+                    .unwrap_or("file")
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("file")
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(160)
+                    .collect::<String>();
+                let data = part
+                    .bytes()
+                    .await
+                    .map_err(|_| Error::bad("Invalid upload or file exceeds 16 MiB."))?;
+                if data.len() > MAX_FILE {
+                    return Err(Error::bad("Files can be up to 16 MiB."));
+                }
+                let image_type = image_type(&data).map(String::from);
+                let name = if name.trim().is_empty() {
+                    "file".to_owned()
+                } else {
+                    name
+                };
+                file = Some(store::MessageFile {
+                    name,
+                    image_type,
+                    data: data.to_vec(),
+                });
+            }
+            _ => return Err(Error::bad("Attach one file per message.")),
+        }
+    }
+    let message = message.ok_or(Error::bad("Message information is required."))?;
+    let file = file.ok_or(Error::bad("Select a file to send."))?;
+    publish_message(app, auth, room, message, Some(file)).await
+}
+
+fn image_type(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    #[serde(default)]
+    preview: bool,
+}
+
+async fn download_file(
+    State(app): State<App>,
+    auth: Auth,
+    Path((room, id)): Path<(i64, i64)>,
+    Query(query): Query<FileQuery>,
+) -> Result<Response> {
+    let file = auth
+        .run(&app, move |db, user| {
+            store::message_file(db, room, user.id, id)
+        })
+        .await?;
+    let image = file.image_type.as_deref().filter(|_| query.preview);
+    let encoded = file
+        .name
+        .bytes()
+        .map(|byte| format!("%{byte:02X}"))
+        .collect::<String>();
+    let disposition = if image.is_some() {
+        "inline"
+    } else {
+        "attachment"
+    };
+    let mut response = file.data.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(image.unwrap_or("application/octet-stream"))
+            .expect("known file type"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("{disposition}; filename*=UTF-8''{encoded}"))
+            .expect("encoded filename"),
+    );
+    Ok(response)
 }
 
 async fn mutate(

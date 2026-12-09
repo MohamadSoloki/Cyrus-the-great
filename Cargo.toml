@@ -1,12 +1,12 @@
 [package]
 name = "cyrus"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "A self-hosted community messenger"
 
 [dependencies]
 argon2 = "0.5"
-axum = { version = "0.8", features = ["ws"] }
+axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
 rusqlite = { version = "0.38", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

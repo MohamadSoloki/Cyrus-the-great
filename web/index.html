@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/app.css">
   <script src="/experience.js" defer></script>
   <script src="/voice.js" defer></script>
+  <script src="/outbox.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -135,6 +136,10 @@
           </div>
           <div class="composer-wrap">
             <form id="composer" class="composer">
+              <div id="attachment-draft" class="composer-context" hidden>
+                <span id="attachment-draft-name"></span>
+                <button type="button" class="small-icon" id="remove-attachment" aria-label="Remove attachment" data-icon="x"></button>
+              </div>
               <div id="composer-context" class="composer-context" hidden><span data-icon="reply"></span><span id="composer-context-text"></span><button type="button" class="small-icon" id="cancel-context" aria-label="Cancel reply or edit" data-icon="x"></button></div>
               <div id="formatting" class="formatting" role="group" aria-label="Message formatting" hidden>
                 <button class="small-icon" type="button" data-format="bold" aria-label="Bold" title="Bold"><strong>B</strong></button>
@@ -144,9 +149,11 @@
                 <button class="small-icon" type="button" data-format="spoiler" aria-label="Spoiler" title="Spoiler" data-icon="eye"></button>
               </div>
               <div class="composer-entry">
+                <input type="file" id="attachment-input" hidden>
+                <button id="attach-button" class="icon-button" type="button" aria-label="Attach a file" title="Attach a file" data-icon="clip"></button>
                 <button id="format-toggle" class="icon-button" type="button" aria-label="Show formatting" aria-controls="formatting" aria-expanded="false" title="Formatting" data-icon="type"></button>
                 <label class="sr-only" for="compose-text">Message</label>
-                <textarea id="compose-text" name="message" rows="1" maxlength="4000" required placeholder="Write a message…"></textarea>
+                <textarea id="compose-text" name="message" rows="1" maxlength="4000" placeholder="Write a message…"></textarea>
                 <button class="primary send-button" type="submit" id="send-button"><span id="send-label">Send</span><span data-icon="send"></span></button>
               </div>
             </form>
