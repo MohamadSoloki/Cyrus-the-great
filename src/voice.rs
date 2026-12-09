@@ -1,0 +1,410 @@
+use crate::{
+    App, Error, Result, Signal,
+    api::Auth,
+    store::{self, User},
+};
+use axum::{
+    extract::{
+        Path, State, WebSocketUpgrade,
+        ws::{CloseFrame, Message, WebSocket},
+    },
+    http::{HeaderMap, header},
+    response::Response,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::{Notify, broadcast, mpsc};
+use uuid::Uuid;
+
+const CAPACITY: usize = 4;
+const MAX_SDP: usize = 48_000;
+const MAX_WS: usize = 64 * 1024;
+const MSG_LIMIT: u32 = 240;
+
+#[derive(Clone, Deserialize, Serialize)]
+struct IceServer {
+    urls: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential: Option<String>,
+}
+
+pub struct Hub {
+    room_peers: Mutex<HashMap<i64, HashMap<String, Entry>>>,
+    ice_servers: Vec<IceServer>,
+}
+
+struct Entry {
+    peer: Peer,
+    out: mpsc::Sender<Outgoing>,
+    slow: Arc<Notify>,
+}
+
+#[derive(Clone, Serialize)]
+struct Peer {
+    id: String,
+    user: User,
+    media: Media,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+struct Media {
+    mic: bool,
+    camera: bool,
+    screen: bool,
+    screen_audio: bool,
+    deaf: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Rtc {
+    Offer { sdp: String },
+    Answer { sdp: String },
+    Ice { candidate: Candidate },
+    Restart,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Candidate {
+    candidate: String,
+    sdp_mid: Option<String>,
+    sdp_m_line_index: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    username_fragment: Option<String>,
+}
+
+impl Rtc {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Offer { sdp } | Self::Answer { sdp } => {
+                sdp.len() <= MAX_SDP && sdp.starts_with("v=0")
+            }
+            Self::Ice { candidate } => {
+                candidate.candidate.len() <= 3000
+                    && candidate
+                        .sdp_mid
+                        .as_ref()
+                        .is_none_or(|value| value.len() < 32)
+                    && candidate
+                        .username_fragment
+                        .as_ref()
+                        .is_none_or(|value| value.len() < 256)
+            }
+            Self::Restart => true,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Incoming {
+    Signal { to: String, data: Rtc },
+    Media { media: Media },
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Outgoing {
+    Ready {
+        id: String,
+        peers: Vec<Peer>,
+        ice_servers: Vec<IceServer>,
+        capacity: usize,
+    },
+    Joined {
+        peer: Peer,
+    },
+    State {
+        peer: Peer,
+    },
+    Left {
+        id: String,
+    },
+    Signal {
+        from: String,
+        data: Rtc,
+    },
+}
+
+impl Entry {
+    fn send(&self, message: Outgoing) {
+        if self.out.try_send(message).is_err() {
+            self.slow.notify_one();
+        }
+    }
+}
+
+impl Hub {
+    pub fn from_env() -> std::result::Result<Self, Box<dyn std::error::Error>> {
+        let servers = match std::env::var("CYRUS_ICE_SERVERS") {
+            Ok(value) => serde_json::from_str::<Vec<IceServer>>(&value)?,
+            Err(std::env::VarError::NotPresent) => vec![IceServer {
+                urls: vec!["stun:stun.l.google.com:19302".into()],
+                username: None,
+                credential: None,
+            }],
+            Err(error) => return Err(error.into()),
+        };
+        if servers.len() > 5 || servers.iter().any(|server| {
+            server.urls.is_empty() || server.urls.len() > 6 || server.urls.iter().any(|url| {
+                url.len() > 400 || url.chars().any(|c| c.is_whitespace() || c.is_control())
+                    || !matches!(url.split_once(':'), Some(("stun" | "stuns" | "turn" | "turns", host)) if !host.is_empty())
+            })
+        }) {
+            return Err("CYRUS_ICE_SERVERS must contain valid STUN or TURN server entries.".into());
+        }
+        Ok(Self {
+            room_peers: Mutex::default(),
+            ice_servers: servers,
+        })
+    }
+
+    fn add(&self, room: i64, peer: Peer, out: mpsc::Sender<Outgoing>, slow: Arc<Notify>) -> bool {
+        let mut rooms = self.room_peers.lock().expect("voice registry lock");
+        let members = rooms.entry(room).or_default();
+        if members.len() >= CAPACITY {
+            return false;
+        }
+        let roster = members.values().map(|member| member.peer.clone()).collect();
+        if out
+            .try_send(Outgoing::Ready {
+                id: peer.id.clone(),
+                peers: roster,
+                ice_servers: self.ice_servers.clone(),
+                capacity: CAPACITY,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        for member in members.values() {
+            member.send(Outgoing::Joined { peer: peer.clone() });
+        }
+        members.insert(peer.id.clone(), Entry { peer, out, slow });
+        true
+    }
+
+    fn remove(&self, room: i64, id: &str) {
+        let mut rooms = self.room_peers.lock().expect("voice registry lock");
+        let Some(members) = rooms.get_mut(&room) else {
+            return;
+        };
+        if members.remove(id).is_none() {
+            return;
+        }
+        for member in members.values() {
+            member.send(Outgoing::Left { id: id.into() });
+        }
+        if members.is_empty() {
+            rooms.remove(&room);
+        }
+    }
+
+    fn receive(&self, room: i64, id: &str, message: Incoming) {
+        let mut rooms = self.room_peers.lock().expect("voice registry lock");
+        let Some(members) = rooms.get_mut(&room) else {
+            return;
+        };
+        let Some(sender) = members.get_mut(id) else {
+            return;
+        };
+        match message {
+            Incoming::Signal { to, data } if to != id && data.valid() => {
+                if let Some(target) = members.get(&to) {
+                    target.send(Outgoing::Signal {
+                        from: id.into(),
+                        data,
+                    });
+                }
+            }
+            Incoming::Media { mut media } => {
+                media.screen_audio &= media.screen;
+                sender.peer.media = media;
+                let peer = sender.peer.clone();
+                for (other, member) in members {
+                    if other != id {
+                        member.send(Outgoing::State { peer: peer.clone() });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub async fn upgrade(
+    State(app): State<App>,
+    auth: Auth,
+    headers: HeaderMap,
+    Path(room): Path<i64>,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response> {
+    if headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        != Some(app.origin.as_ref())
+    {
+        return Err(Error::forbidden("Open the voice room from Cyrus."));
+    }
+    let (space, user) = auth
+        .run(&app, move |db, user| {
+            Ok((store::voice_access(db, room, user.id)?, user))
+        })
+        .await?;
+    Ok(upgrade
+        .max_message_size(MAX_WS)
+        .max_frame_size(MAX_WS)
+        .on_upgrade(move |socket| session(socket, app, auth, room, space, user)))
+}
+
+async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        socket.send(Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        }))),
+    )
+    .await;
+}
+
+async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: i64, user: User) {
+    let mut changes = app.changes.subscribe();
+    let user_id = user.id;
+    let check = || auth.run(&app, move |db, user| store::voice_access(db, room, user.id));
+    if check().await.is_err() {
+        close(&mut socket, 1008, "Voice room access changed").await;
+        return;
+    }
+    let id = Uuid::new_v4().simple().to_string();
+    let slow = Arc::new(Notify::new());
+    let (out, mut queue) = mpsc::channel(96);
+    if !app.voice.add(
+        room,
+        Peer {
+            id: id.clone(),
+            user,
+            media: Media::default(),
+        },
+        out,
+        slow.clone(),
+    ) {
+        close(&mut socket, 4001, "This voice room is full").await;
+        return;
+    }
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(12));
+    heartbeat.tick().await;
+    let mut window = Instant::now();
+    let mut received = 0;
+    loop {
+        tokio::select! {
+            changed = changes.recv() => {
+                let recheck = match changed {
+                    Ok(Signal::Space(id)) => id == space,
+                    Ok(Signal::User(id)) => id == user_id,
+                    Ok(Signal::Room(_)) => false,
+                    Err(broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if recheck && check().await.is_err() {
+                    close(&mut socket, 1008, "Voice room access changed").await;
+                    break;
+                }
+            }
+            _ = heartbeat.tick() => {
+                if check().await.is_err() { close(&mut socket, 1008, "Voice room access changed").await; break; }
+                if !matches!(tokio::time::timeout(Duration::from_secs(4), socket.send(Message::Ping(Vec::new().into()))).await, Ok(Ok(()))) { break; }
+            }
+            _ = slow.notified() => { close(&mut socket, 1013, "Voice connection is overloaded").await; break; }
+            queued = queue.recv() => {
+                let Some(event) = queued else { break; };
+                let Ok(json) = serde_json::to_string(&event) else { break; };
+                if !matches!(tokio::time::timeout(Duration::from_secs(4), socket.send(Message::Text(json.into()))).await, Ok(Ok(()))) { break; }
+            }
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Text(raw))) => {
+                    if window.elapsed() >= Duration::from_secs(5) { window = Instant::now(); received = 0; }
+                    received += 1;
+                    if received > MSG_LIMIT { close(&mut socket, 1008, "Too many voice signals").await; break; }
+                    if let Ok(event) = serde_json::from_str::<Incoming>(&raw) {
+                        app.voice.receive(room, &id, event);
+                    }
+                },
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
+                _ => break,
+            },
+        }
+    }
+    app.voice.remove(room, &id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(id: &str) -> Peer {
+        Peer {
+            id: id.into(),
+            user: User {
+                id: 1,
+                name: "Member".into(),
+                handle: "member".into(),
+                avatar: None,
+            },
+            media: Media::default(),
+        }
+    }
+
+    #[test]
+    fn signals_stay_in_the_room_and_rooms_have_a_capacity() {
+        let hub = Hub {
+            room_peers: Mutex::default(),
+            ice_servers: vec![],
+        };
+        let join = |room, id| {
+            let (send, receive) = mpsc::channel(12);
+            (
+                hub.add(room, peer(id), send, Arc::new(Notify::new())),
+                receive,
+            )
+        };
+        let (ok, mut a) = join(1, "a");
+        assert!(ok);
+        assert!(matches!(a.try_recv().unwrap(), Outgoing::Ready { .. }));
+        let (_, mut b) = join(1, "b");
+        let (_, mut c) = join(2, "c");
+        assert!(matches!(b.try_recv().unwrap(), Outgoing::Ready { .. }));
+        assert!(matches!(c.try_recv().unwrap(), Outgoing::Ready { .. }));
+        hub.receive(
+            1,
+            "a",
+            Incoming::Signal {
+                to: "c".into(),
+                data: Rtc::Restart,
+            },
+        );
+        assert!(c.try_recv().is_err());
+        hub.receive(
+            1,
+            "a",
+            Incoming::Signal {
+                to: "b".into(),
+                data: Rtc::Restart,
+            },
+        );
+        assert!(matches!(b.try_recv().unwrap(), Outgoing::Signal { from, .. } if from == "a"));
+        let (ok_d, _d) = join(1, "d");
+        let (ok_e, _e) = join(1, "e");
+        assert!(ok_d && ok_e);
+        assert!(!join(1, "f").0);
+        hub.remove(1, "a");
+        assert!(join(1, "f").0);
+    }
+}

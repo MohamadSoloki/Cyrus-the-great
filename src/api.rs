@@ -53,10 +53,11 @@ pub fn routes() -> Router<App> {
         .route("/rooms/{room}/messages/{id}", patch(edit).delete(delete))
         .route("/rooms/{room}/messages/{id}/like", post(like))
         .route("/rooms/{room}/live", get(live))
+        .route("/rooms/{room}/voice", get(crate::voice::upgrade))
 }
 
 #[derive(Clone)]
-struct Auth(String);
+pub(crate) struct Auth(String);
 
 impl FromRequestParts<App> for Auth {
     type Rejection = Error;
@@ -78,7 +79,7 @@ impl FromRequestParts<App> for Auth {
 }
 
 impl Auth {
-    async fn run<T: Send + 'static>(
+    pub(crate) async fn run<T: Send + 'static>(
         &self,
         app: &App,
         query: impl FnOnce(&mut Connection, store::User) -> Result<T> + Send + 'static,
@@ -399,6 +400,8 @@ struct RoomInput {
     name: String,
     #[serde(default)]
     topic: String,
+    #[serde(default)]
+    voice: bool,
 }
 
 async fn create_room(
@@ -424,10 +427,15 @@ async fn create_room(
     }
     let result = auth.run(&app, move |db, user| {
         store::manager(db, space, user.id)?;
-        let room: i64 = db.query_row(
+        let tx = db.transaction()?;
+        let room: i64 = tx.query_row(
             "INSERT INTO rooms(space_id,name,topic) VALUES (?,?,?) ON CONFLICT DO NOTHING RETURNING id",
             params![space, name, topic], |r| r.get(0),
         ).optional()?.ok_or(Error::conflict("That room already exists."))?;
+        if input.voice {
+            tx.execute("INSERT INTO voice_rooms(room_id) VALUES (?)", [room])?;
+        }
+        tx.commit()?;
         Ok(Json(json!({"room_id": room})))
     }).await?;
     app.signal(Signal::Space(space));
@@ -586,7 +594,7 @@ async fn export_space(
                 if !page.older { break; }
             }
             messages.reverse();
-            rooms.push(json!({"id": room.id, "name": room.name, "topic": room.topic, "messages": messages}));
+            rooms.push(json!({"id": room.id, "name": room.name, "topic": room.topic, "voice": room.voice, "messages": messages}));
         }
         Ok(json!({"format":"cyrus-community","version":1,"exported_at":now(),"community":{"id":space,"name":name},"members":members,"rooms":rooms}))
     }).await?;

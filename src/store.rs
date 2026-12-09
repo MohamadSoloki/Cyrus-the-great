@@ -30,6 +30,7 @@ pub struct Room {
     pub unread: bool,
     pub peer_id: Option<i64>,
     pub peer_avatar: Option<String>,
+    pub voice: bool,
 }
 
 #[derive(Serialize)]
@@ -170,7 +171,8 @@ pub fn rooms(db: &Connection, user: i64) -> Result<Vec<Room>> {
     let mut statement = db.prepare(
         "SELECT r.id,r.space_id,COALESCE(peer.name,r.name),r.topic,
          EXISTS(SELECT 1 FROM messages m WHERE m.room_id=r.id AND m.content IS NOT NULL
-                AND m.user_id!=?1 AND m.id>COALESCE(rd.last_message,0)),peer.id,peer.avatar
+                AND m.user_id!=?1 AND m.id>COALESCE(rd.last_message,0)),peer.id,peer.avatar,
+         EXISTS(SELECT 1 FROM voice_rooms WHERE room_id=r.id)
          FROM rooms r
          LEFT JOIN members me ON me.space_id=r.space_id AND me.user_id=?1
          LEFT JOIN direct d ON d.room_id=r.id AND ?1 IN (d.first_user,d.second_user)
@@ -187,9 +189,22 @@ pub fn rooms(db: &Connection, user: i64) -> Result<Vec<Room>> {
             unread: r.get(4)?,
             peer_id: r.get(5)?,
             peer_avatar: r.get(6)?,
+            voice: r.get(7)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn voice_access(db: &Connection, room: i64, user: i64) -> Result<i64> {
+    let (space, _) = room_access(db, room, user)?;
+    let is_voice = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM voice_rooms WHERE room_id=?)",
+        [room],
+        |row| row.get::<_, bool>(0),
+    )?;
+    space
+        .filter(|_| is_voice)
+        .ok_or(Error::not_found("Voice room not found."))
 }
 
 pub fn members(db: &Connection, space: i64, user: i64) -> Result<Vec<Member>> {

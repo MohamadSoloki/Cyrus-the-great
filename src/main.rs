@@ -2,6 +2,7 @@ mod api;
 mod profile;
 mod store;
 mod update;
+mod voice;
 
 use axum::{
     Router,
@@ -79,6 +80,7 @@ struct App {
     authority: Arc<str>,
     passwords: Arc<Semaphore>,
     updater: Arc<update::Updater>,
+    voice: Arc<voice::Hub>,
     shutdown: Arc<Notify>,
 }
 
@@ -152,7 +154,7 @@ async fn browser_boundary(
         HeaderValue::from_static("no-referrer"),
     );
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     ));
     Ok(response)
 }
@@ -184,6 +186,15 @@ fn router(app: App) -> Router {
             get(|| async {
                 asset(
                     include_str!("../web/app.js"),
+                    "text/javascript; charset=utf-8",
+                )
+            }),
+        )
+        .route(
+            "/voice.js",
+            get(|| async {
+                asset(
+                    include_str!("../web/voice.js"),
                     "text/javascript; charset=utf-8",
                 )
             }),
@@ -344,6 +355,7 @@ async fn start() -> std::result::Result<(), Box<dyn std::error::Error>> {
         authority,
         passwords: Arc::new(Semaphore::new(4)),
         updater: Arc::new(update::Updater::new(update_enabled, origin.clone())),
+        voice: Arc::new(voice::Hub::from_env()?),
         shutdown: shutdown.clone(),
     };
     println!(

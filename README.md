@@ -27,7 +27,26 @@ Install 0.3.0 manually if you are upgrading from 0.2.0 or earlier. Close the old
 - Change light, dark, and system appearance, chat density, and text size in User settings. Use Ctrl+K or Cmd+K to find a room or direct message.
 - Format chat with the composer toolbar or type Markdown directly. Cyrus supports emphasis, inline and fenced code, quotes, lists, and spoilers.
 
-The current release focuses on text messaging. It has no voice or video calls, file uploads, or Discord account integration. Export is available to community owners. Import is a future feature.
+- Create a **Voice** room to talk, turn on your camera, or share your screen and its audio. Audio sharing depends on the source and browser.
+
+Export is available to community owners. File attachments, community import, and Discord account integration remain outside this release.
+
+### Voice and screen sharing
+
+1. In a community, select **Create room** and set **Room type** to **Voice**. Open the room and choose **Join voice** or **Join muted**.
+2. Select a stream quality from 720p at 30 fps through **4K at 60 fps**. Click **Share screen** and choose the screen, application, or tab in your browser. Enable source audio in the browser picker if it is available.
+3. Use the camera, microphone, and deafen controls independently. Use the sidebar voice controls to return to the call or disconnect while viewing another room.
+
+Each room supports four connected participants. WebRTC adapts quality to the display source, browser, available encoder, and network. The selected resolution and frame rate are requests, and the sender's live preview shows its capture resolution. Voice and media use a secure browser context on localhost or HTTPS.
+
+Cyrus defaults to STUN discovery. For people connecting across restrictive networks, configure a TURN service and set `CYRUS_ICE_SERVERS` on the Cyrus host. The server sends these ICE entries to authorized call participants. Use credentials intended for those participants and rotate them as needed. For a local-only installation, set the value to `[]` to omit public discovery.
+
+```powershell
+$env:CYRUS_ICE_SERVERS = '[{"urls":["stun:stun.l.google.com:19302"]},{"urls":["turns:turn.example.net:5349"],"username":"voice-user","credential":"turn-credential"}]'
+.\cyrus.exe --no-open
+```
+
+The Rust service authorizes room membership and relays WebRTC signaling. Browsers send encrypted media directly or through TURN. The packaged Discord manifest inspected using REA lists a separate voice module. Discord’s public engineering write-up describes a dedicated forwarding service for its large-scale calls. [Discord voice engineering](https://discord.com/blog/how-discord-handles-two-and-half-million-concurrent-voice-users-using-webrtc) · [Discord screen sharing](https://support.discord.com/hc/en-us/articles/360040816151-Go-Live-and-Screen-Share) · [WebRTC TURN setup](https://webrtc.org/getting-started/turn-server)
 
 ## Build from source
 

@@ -461,11 +461,11 @@ function quickSwitch() {
     const query = input.value.trim().toLocaleLowerCase();
     const output = home.rooms.map(room => {
       const community = home.spaces.find(space => space.id === room.space_id);
-      return { id:room.id, name:room.name, group:community?.name || "Direct message", direct:!community, unread:room.unread };
+      return { id:room.id, name:room.name, group:community?.name || "Direct message", direct:!community, voice:room.voice, unread:room.unread && !room.voice };
     }).filter(room => `${room.name} ${room.group}`.toLocaleLowerCase().includes(query)).slice(0, 12);
     results.replaceChildren(...output.map(room => {
       const item = button("", "jump-result", () => { $("dialog").close(); openRoom(room.id); });
-      item.append(icon(room.direct ? "chat" : "hash"), node("strong", "", room.name), node("span", "", room.group));
+      item.append(icon(room.voice ? "speaker" : room.direct ? "chat" : "hash"), node("strong", "", room.name), node("span", "", room.group));
       if (room.unread) item.append(node("i", "unread"));
       return item;
     }));
@@ -517,7 +517,7 @@ function initExperience() {
     if (!home || $("dialog").open || event.isComposing) return;
     const shortcut = event.ctrlKey || event.metaKey;
     if (shortcut && event.key.toLowerCase() === "k") { event.preventDefault(); quickSwitch(); }
-    if (shortcut && event.shiftKey && event.key.toLowerCase() === "f" && current) { event.preventDefault(); showSearch(); }
+    if (shortcut && event.shiftKey && event.key.toLowerCase() === "f" && current && !current.room.voice) { event.preventDefault(); showSearch(); }
     if (shortcut && ["b","i"].includes(event.key.toLowerCase()) && event.target === $("compose-text")) {
       event.preventDefault();
       insertFormatting(event.key.toLowerCase() === "b" ? "bold" : "italic");

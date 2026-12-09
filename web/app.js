@@ -22,6 +22,14 @@ const paths = {
   type: '<path d="m3 17 4-10h2l4 10M5 13h6m4 0c0-2 5-2 5 0v4m0-3c-6-2-6 6 0 2"/>',
   code: '<path d="m8 6-5 6 5 6m8-12 5 6-5 6m-2-15-4 18"/>',
   eye: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
+  speaker: '<path d="M4 10v4h4l5 4V6l-5 4H4Zm13-1a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10"/>',
+  mic: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6"/>',
+  mic_off: '<path d="m3 3 18 18M9 10v2a3 3 0 0 0 5 2m1-5V6a3 3 0 0 0-5-2M5 11v1a7 7 0 0 0 12 5m2-5v-1m-7 8v3m-3 0h6"/>',
+  headphones: '<path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="5" height="7" rx="2"/><rect x="16" y="13" width="5" height="7" rx="2"/>',
+  camera: '<rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 6-3v10l-6-3"/>',
+  screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+  phone_off: '<path d="M3 15v-3a16 16 0 0 1 18 0v3h-5v-3a12 12 0 0 0-8 0v3H3Z"/>',
+  fullscreen: '<path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/>',
   update: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
 };
 
@@ -159,6 +167,7 @@ function changeAuth(mode) {
 }
 
 function showAuth() {
+  leaveVoice();
   stopThread();
   home = null;
   navRefresh = null;
@@ -244,7 +253,7 @@ function renderSidebar() {
   $("room-button").hidden = !canManage(space);
   if (space) {
     list("room-list", rooms, JSON.stringify([rooms, active]), item =>
-      navButton(item.name, item.id === active, icon("hash"), () => openRoom(item.id), item.unread),
+      navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice),
     "No rooms yet.");
   }
   list("direct-list", directs, JSON.stringify([directs, active]), item =>
@@ -274,6 +283,7 @@ async function refreshHome() {
       const next = await api("/home");
       if (home?.user.id !== account) return;
       home = next;
+      if (voiceCall && !home.rooms.some(room => room.id === voiceCall.room.id)) leaveVoice("You no longer have access to that voice room.");
       if (current) {
         const room = home.rooms.find(item => item.id === current.room.id);
         if (!room) {
@@ -316,6 +326,7 @@ function showWelcome() {
   $("thread").hidden = true;
   $("welcome").hidden = false;
   $("details").hidden = true;
+  paintVoice();
   status("Ready");
   renderSidebar();
 }
@@ -337,7 +348,19 @@ async function openRoom(id) {
   $("welcome").hidden = true;
   $("thread-name").textContent = room.name;
   $("thread-context").textContent = currentSpace()?.name || "Direct message";
-  $("thread-icon").replaceChildren(icon(room.space_id ? "hash" : "chat"));
+  $("thread-icon").replaceChildren(icon(room.voice ? "speaker" : room.space_id ? "hash" : "chat"));
+  $("voice-stage").hidden = !room.voice;
+  $("timeline").hidden = room.voice;
+  $("composer").parentElement.hidden = room.voice;
+  $("search-button").hidden = room.voice;
+  if (room.voice) {
+    setDetails(detailsOpen);
+    setSidebar(false);
+    renderSidebar();
+    status("Ready");
+    paintVoice();
+    return;
+  }
   $("intro-icon").replaceChildren(icon(room.space_id ? "hash" : "chat"));
   $("intro-title").textContent = room.space_id ? `#${room.name}` : room.name;
   $("intro-summary").textContent = room.topic || (room.space_id ? "This is the beginning of the room." : "This is the beginning of your direct conversation.");
@@ -673,6 +696,10 @@ function formDialog(title, fields, label, action, description, extra = []) {
   const form = node("form");
   if (description) form.append(node("p", "dialog-description", description));
   for (const field of fields) {
+    if (field.options) {
+      form.append(profileChoice(field.label, field.name, field.options[0][0], field.options));
+      continue;
+    }
     const wrapper = node("label", "", field.label);
     const input = node("input");
     input.name = field.name;
@@ -786,10 +813,12 @@ function createRoom() {
   const space = currentSpace();
   if (!canManage(space)) return;
   formDialog("Create a room", [
+    { name: "kind", label: "Room type", options: [["text", "Text"], ["voice", "Voice"]] },
     { name: "name", label: "Room name", max: 40, pattern: "[a-z0-9\\-]+", placeholder: "e.g. project-notes" },
     { name: "topic", label: "Topic (optional)", optional: true, placeholder: "What is this room for?" },
   ], "Create room", async data => {
-    const result = await api(`/spaces/${space.id}/rooms`, "POST", data);
+    const { kind, ...room } = data;
+    const result = await api(`/spaces/${space.id}/rooms`, "POST", { ...room, voice: kind === "voice" });
     await refreshHome();
     await openRoom(result.room_id);
   });
@@ -983,4 +1012,5 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("online", () => { if (current) sync(current); });
 setInterval(() => { if (home && !document.hidden) refreshHome().catch(() => {}); }, 8000);
 initExperience();
+initVoice();
 launch();

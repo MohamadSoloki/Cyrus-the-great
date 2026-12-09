@@ -8,6 +8,7 @@
   <link rel="icon" href="/cyrus.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
   <script src="/experience.js" defer></script>
+  <script src="/voice.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -67,6 +68,10 @@
             <div class="nav-list" id="direct-list"></div>
           </section>
         </div>
+        <div class="voice-dock" id="voice-dock" hidden>
+          <button type="button" class="voice-return" id="voice-return"><span data-icon="speaker"></span><span id="voice-dock-label"></span></button>
+          <button type="button" class="icon-button danger" id="voice-dock-leave" aria-label="Disconnect voice" title="Disconnect voice" data-icon="phone_off"></button>
+        </div>
         <footer class="sidebar-footer"><span data-icon="server"></span><span id="instance-label"></span><button id="settings-button" type="button" class="icon-button" aria-label="User settings" title="User settings" data-icon="settings"></button></footer>
       </aside>
 
@@ -90,6 +95,33 @@
               <button id="details-button" class="icon-button" type="button" aria-expanded="true" aria-controls="details" aria-label="Conversation details" title="Conversation details" data-icon="panel"></button>
             </div>
           </header>
+          <section id="voice-stage" class="voice-stage" aria-label="Voice room" hidden>
+            <div id="voice-join" class="voice-join">
+              <span class="voice-symbol" data-icon="speaker"></span>
+              <h2 id="voice-room-title"></h2>
+              <p id="voice-room-topic"></p>
+              <div class="voice-join-actions">
+                <button class="primary" type="button" id="voice-join-mic"><span data-icon="mic"></span>Join voice</button>
+                <button class="secondary" type="button" id="voice-join-muted">Join muted</button>
+              </div>
+            </div>
+            <div class="voice-session" id="voice-session" hidden>
+              <div class="voice-status"><span class="status-dot"></span><span id="voice-state" role="status"></span><span id="voice-count"></span></div>
+              <div class="voice-tiles" id="voice-tiles"></div>
+              <button id="voice-enable-audio" class="secondary" type="button" hidden>Enable playback</button>
+              <div class="voice-controls">
+                <button type="button" class="icon-button" id="voice-mute" aria-label="Mute microphone" title="Mute microphone" data-icon="mic"></button>
+                <button type="button" class="icon-button" id="voice-deafen" aria-label="Deafen" title="Deafen" data-icon="headphones"></button>
+                <button type="button" class="icon-button" id="voice-camera" aria-label="Turn on camera" title="Turn on camera" data-icon="camera"></button>
+                <div class="voice-quality"><label class="sr-only" for="voice-quality">Stream quality</label>
+                  <select id="voice-quality"><option value="hd">720p · 30 fps</option><option value="full" selected>1080p · 60 fps</option><option value="quad">1440p · 60 fps</option><option value="ultra">4K · 60 fps</option></select>
+                </div>
+                <button type="button" class="tool-button" id="voice-share"><span data-icon="screen"></span><span id="voice-share-label">Share screen</span></button>
+                <button type="button" class="icon-button danger" id="voice-leave" aria-label="Leave voice" title="Leave voice" data-icon="phone_off"></button>
+              </div>
+              <p id="voice-notice" class="voice-notice" role="status"></p>
+            </div>
+          </section>
           <div id="timeline" class="timeline" tabindex="0" aria-label="Message history">
             <div class="message-column">
               <div id="older-wrap" class="older-wrap" hidden><button class="secondary" id="older-button" type="button">Load older messages</button></div>
@@ -129,6 +161,7 @@
       </aside>
     </div>
   </div>
+  <div id="voice-audio" hidden></div>
 
   <dialog id="dialog" aria-labelledby="dialog-title">
     <div class="dialog-header"><h2 id="dialog-title"></h2><button id="dialog-close" class="icon-button" type="button" aria-label="Close dialog" data-icon="x"></button></div>

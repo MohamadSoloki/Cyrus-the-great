@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS rooms (
     revision INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS space_room_name ON rooms(space_id, name COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS voice_rooms (
+    room_id INTEGER PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS direct (
     first_user INTEGER NOT NULL REFERENCES users(id),
     second_user INTEGER NOT NULL REFERENCES users(id),
