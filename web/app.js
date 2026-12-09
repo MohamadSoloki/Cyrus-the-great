@@ -22,6 +22,7 @@ const paths = {
   type: '<path d="m3 17 4-10h2l4 10M5 13h6m4 0c0-2 5-2 5 0v4m0-3c-6-2-6 6 0 2"/>',
   code: '<path d="m8 6-5 6 5 6m8-12 5 6-5 6m-2-15-4 18"/>',
   eye: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
+  update: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
 };
 
 function icon(name) {
@@ -165,6 +166,7 @@ function showAuth() {
   drafts.clear();
   if ($("dialog").open) $("dialog").close();
   $("workspace").hidden = true;
+  $("update-button").hidden = true;
   $("auth").hidden = false;
   $("auth-form").reset();
   changeAuth("login");
@@ -176,6 +178,7 @@ function showWorkspace() {
   $("workspace").hidden = false;
   $("instance-label").textContent = location.hostname === "127.0.0.1" ? "Local instance" : location.hostname;
   renderSidebar();
+  refreshUpdate();
 }
 
 async function launch() {

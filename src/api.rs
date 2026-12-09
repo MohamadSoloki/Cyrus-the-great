@@ -6,7 +6,7 @@ use argon2::{
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State, WebSocketUpgrade, ws},
-    http::{HeaderValue, StatusCode, header, request::Parts},
+    http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
@@ -25,6 +25,8 @@ pub fn routes() -> Router<App> {
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/home", get(home))
+        .route("/update", get(update_status))
+        .route("/update/install", post(install_update))
         .route("/profile", patch(profile_name))
         .route(
             "/profile/customization",
@@ -269,6 +271,50 @@ async fn home(State(app): State<App>, auth: Auth) -> Result<Json<Value>> {
         })))
     })
     .await
+}
+
+#[derive(Deserialize)]
+struct UpdateQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn update_status(
+    State(app): State<App>,
+    auth: Auth,
+    Query(input): Query<UpdateQuery>,
+) -> Result<Json<crate::update::Status>> {
+    auth.run(&app, |_, _| Ok(())).await?;
+    Ok(Json(app.updater.check(input.force).await))
+}
+
+#[derive(Deserialize)]
+struct UpdateInput {
+    version: String,
+}
+
+async fn install_update(
+    State(app): State<App>,
+    auth: Auth,
+    headers: HeaderMap,
+    Json(input): Json<UpdateInput>,
+) -> Result<(StatusCode, Json<crate::update::Status>)> {
+    if headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        != Some(app.origin.as_ref())
+    {
+        return Err(Error::forbidden(
+            "Start updates from the Cyrus desktop window.",
+        ));
+    }
+    auth.run(&app, |_, _| Ok(())).await?;
+    let status = app.updater.install(input.version).await?;
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(650)).await;
+        app.shutdown.notify_one();
+    });
+    Ok((StatusCode::ACCEPTED, Json(status)))
 }
 
 #[derive(Deserialize)]

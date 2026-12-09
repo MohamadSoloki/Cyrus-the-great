@@ -421,3 +421,22 @@ dialog::backdrop { background: var(--overlay); }
 @media (prefers-reduced-motion: reduce) {
   .identity-banner::after { animation: none !important; }
 }
+.update-button { flex: 0 0 auto; color: var(--muted); }
+.update-button.update-ready {
+  color: var(--selected-ink); background: var(--selected); border-color: var(--selected-border);
+}
+.update-button.update-ready:hover { color: var(--primary-ink); background: var(--green); border-color: var(--green); }
+.update-heading { display: flex; gap: 12px; align-items: center; }
+.update-heading strong { color: var(--ink); font-size: 15px; }
+.update-symbol { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 auto; border-radius: 10px; background: var(--tint); color: var(--muted); }
+.update-symbol.ready { color: var(--selected-ink); background: var(--selected); }
+.update-version { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.update-copy, .update-progress { font-size: 13px; line-height: 1.55; color: var(--muted); margin-block: 12px; }
+@media (max-width: 390px) {
+  .update-button { width: 32px; min-height: 34px; }
+}
+@media (max-width: 350px) {
+  .update-button:not([hidden]) ~ .connection #connection {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0);
+  }
+}

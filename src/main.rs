@@ -1,6 +1,7 @@
 mod api;
 mod profile;
 mod store;
+mod update;
 
 use axum::{
     Router,
@@ -19,7 +20,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{Semaphore, broadcast};
+use tokio::sync::{Notify, Semaphore, broadcast};
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -77,6 +78,8 @@ struct App {
     origin: Arc<str>,
     authority: Arc<str>,
     passwords: Arc<Semaphore>,
+    updater: Arc<update::Updater>,
+    shutdown: Arc<Notify>,
 }
 
 impl App {
@@ -282,6 +285,14 @@ fn open_browser(url: &str) {
 
 #[tokio::main]
 async fn main() {
+    #[cfg(windows)]
+    if let Some(result) = update::apply_if_requested().await {
+        if let Err(error) = result {
+            eprintln!("Cyrus updater stopped: {}", error.1);
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(error) = start().await {
         eprintln!("Cyrus could not start: {error}");
         std::process::exit(1);
@@ -294,6 +305,8 @@ async fn start() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     let listener = tokio::net::TcpListener::bind(settings.bind).await
         .map_err(|error| format!("Could not listen on {}. If Cyrus is already running, open its existing tab. {error}", settings.bind))?;
+    let update_enabled =
+        settings.origin.is_none() && settings.bind.ip().is_loopback() && settings.bind.port() != 0;
     let origin = settings
         .origin
         .unwrap_or(format!("http://{}", listener.local_addr()?));
@@ -321,21 +334,31 @@ async fn start() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let db_path = settings.data.join("cyrus.sqlite3");
     let db = Connection::open(&db_path)?;
     db.execute_batch(include_str!("schema.sql"))?;
+    #[cfg(windows)]
+    update::clean_previous_staging();
+    let shutdown = Arc::new(Notify::new());
     let app = App {
         db: Arc::new(Mutex::new(db)),
         changes: broadcast::channel(256).0,
         origin: origin.as_str().into(),
         authority,
         passwords: Arc::new(Semaphore::new(4)),
+        updater: Arc::new(update::Updater::new(update_enabled, origin.clone())),
+        shutdown: shutdown.clone(),
     };
     println!(
         "Cyrus {} is running at {origin}\nData: {}\nKeep this window open while you chat.",
         env!("CARGO_PKG_VERSION"),
         db_path.display()
     );
-    if settings.open && settings.bind.ip().is_loopback() {
+    if settings.open
+        && settings.bind.ip().is_loopback()
+        && std::env::var_os("CYRUS_UPDATE_RESTART").is_none()
+    {
         open_browser(&origin);
     }
-    axum::serve(listener, router(app)).await?;
+    axum::serve(listener, router(app))
+        .with_graceful_shutdown(async move { shutdown.notified().await })
+        .await?;
     Ok(())
 }

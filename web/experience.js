@@ -491,6 +491,9 @@ function initExperience() {
   applyAppearance();
   systemDark.addEventListener("change", () => { if (appearance.theme === "system") applyAppearance(); });
   $("dialog").addEventListener("close", clearPreviews);
+  $("update-button").addEventListener("click", showUpdate);
+  setInterval(() => { if (!document.hidden) refreshUpdate(); }, 5 * 60 * 1000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshUpdate(); });
   $("format-toggle").addEventListener("click", () => {
     const show = $("formatting").hidden;
     $("formatting").hidden = !show;
@@ -520,4 +523,130 @@ function initExperience() {
       insertFormatting(event.key.toLowerCase() === "b" ? "bold" : "italic");
     }
   });
+}
+
+let updateInfo = null;
+let updateRequest = null;
+let applyingUpdate = false;
+
+function updateIndicator(info) {
+  const control = $("update-button");
+  control.hidden = !home || !info || info.state === "disabled";
+  const ready = info?.state === "available";
+  const caption = ready ? `Update to Cyrus ${info.version} and restart` : "Cyrus updates";
+  control.classList.toggle("update-ready", ready);
+  control.setAttribute("aria-label", caption);
+  control.title = caption;
+}
+
+async function refreshUpdate(force = false) {
+  if (!home || applyingUpdate) return updateInfo;
+  if (updateRequest) return updateRequest;
+  const account = home.user.id;
+  const request = api(force ? "/update?force=true" : "/update")
+    .then(info => {
+      if (home?.user.id === account) {
+        updateInfo = info;
+        updateIndicator(info);
+      }
+      return info;
+    })
+    .catch(() => updateInfo);
+  updateRequest = request;
+  try { return await request; }
+  finally { if (updateRequest === request) updateRequest = null; }
+}
+
+function showUpdate() {
+  if (updateInfo?.state === "available") installUpdate(updateInfo);
+  else if (updateInfo) renderUpdate(updateInfo);
+}
+
+function renderUpdate(info) {
+  const head = node("div", "update-heading");
+  const visual = node("span", `update-symbol${info.state === "available" ? " ready" : ""}`);
+  visual.append(icon("update"));
+  const titles = node("div");
+  titles.append(node("strong", "", ( {
+    available: `Cyrus ${info.version} is ready`,
+    current: "Cyrus is up to date",
+    no_release: "No releases are available",
+    no_package: `Cyrus ${info.version} was released`,
+    restarting: "Cyrus is restarting",
+    unavailable: "Couldn’t check for updates",
+  } )[info.state] || "Cyrus updates"));
+  titles.append(node("p", "update-version", `Installed version ${info.current}`));
+  head.append(visual, titles);
+  const copy = node("p", "update-copy", ( {
+    available: "Cyrus will download the verified Windows package and restart. Your accounts and messages stay on this device.",
+    no_package: "The release needs a verified Windows ZIP before Cyrus can install it.",
+    unavailable: "Check your internet connection and try again.",
+    restarting: "This window will reconnect when Cyrus is ready.",
+  } )[info.state] || "");
+  const actions = node("div", "dialog-buttons");
+  const releases = node("a", "text-button", "Release notes");
+  releases.href = "https://github.com/MohamadSoloki/Cyrus-the-great/releases";
+  releases.target = "_blank";
+  releases.rel = "noopener noreferrer";
+  actions.append(releases);
+  if (info.state === "available") {
+    actions.append(button("Update and restart", "primary", () => installUpdate(info)));
+  } else if (info.state !== "restarting") {
+    const check = button("Check for updates", "secondary", async () => {
+      check.disabled = true;
+      check.textContent = "Checking…";
+      const refreshed = await refreshUpdate(true);
+      if ($("dialog").open && check.isConnected) renderUpdate(refreshed || info);
+    });
+    actions.append(check);
+  }
+  dialog("Cyrus updates", copy.textContent ? [head, copy, actions] : [head, actions], "update-dialog");
+  if (info.state === "restarting") waitForUpdate(info.version);
+}
+
+async function installUpdate(info) {
+  if (applyingUpdate) return;
+  applyingUpdate = true;
+  const busy = node("div", "update-progress", `Downloading and verifying Cyrus ${info.version}…`);
+  busy.setAttribute("role", "status");
+  dialog("Updating Cyrus", [busy], "update-dialog");
+  try {
+    const result = await api("/update/install", "POST", { version: info.version });
+    updateInfo = result;
+    updateIndicator(result);
+    if ($("dialog").open && busy.isConnected) renderUpdate(result);
+    else waitForUpdate(result.version);
+  } catch (error) {
+    applyingUpdate = false;
+    if ($("dialog").open && busy.isConnected) {
+      renderUpdate(info);
+      const detail = node("p", "form-error", error.message);
+      detail.setAttribute("role", "alert");
+      $("dialog-content").append(detail);
+    } else toast(error.message);
+  }
+}
+
+let waitingForUpdate = false;
+async function waitForUpdate(version) {
+  if (waitingForUpdate) return;
+  waitingForUpdate = true;
+  const until = Date.now() + 53000;
+  while (Date.now() < until) {
+    await new Promise(resolve => setTimeout(resolve, 750));
+    try {
+      const response = await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(1300) });
+      if (response.ok && (await response.json()).version === version) {
+        location.reload();
+        return;
+      }
+    } catch { /* The local process can be offline during the restart. */ }
+  }
+  applyingUpdate = false;
+  waitingForUpdate = false;
+  if ($("dialog").open && $("dialog").classList.contains("update-dialog")) {
+    const failure = node("p", "update-copy", "Cyrus could not confirm the restart. Reopen Cyrus from its application folder to check the installed version.");
+    dialog("Update status", [failure], "update-dialog");
+  } else toast("Cyrus could not confirm the update restart.");
+  refreshUpdate(true);
 }
