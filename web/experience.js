@@ -2,11 +2,60 @@
 
 const appearanceKey = "cyrus.appearance.v2";
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+const defaultThemes = [
+  ["system", "System"], ["light", "Light"], ["ash", "Ash"],
+  ["dark", "Dark"], ["onyx", "Onyx"], ["midnight", "Midnight"],
+];
+const lightThemes = [
+  ["orchard-mist", "Orchard Mist", "#52a889", "#a9c376", "#d4df99"],
+  ["tangerine-ice", "Tangerine Ice", "#dfa135", "#dd745b"],
+  ["drizzle", "Drizzle", "#5383aa", "#9381ba", "#84a9c5"],
+  ["spring-bloom", "Spring Bloom", "#d7829f", "#e7c179", "#83b79b"],
+  ["first-light", "First Light", "#c5a6de", "#ee927b", "#f0d091"],
+  ["sugar-cloud", "Sugar Cloud", "#db91b0", "#9dbaef"],
+  ["vinyl-garden", "Vinyl Garden", "#9da5d2", "#98bcab", "#d4cd83"],
+  ["sandstone", "Sandstone", "#b48758", "#dbbc82", "#c4c292"],
+  ["indigo-notes", "Indigo Notes", "#8b96ce", "#566ba3"],
+];
+const darkThemes = [
+  ["emberlight", "Emberlight", "#d77a61", "#a3466a", "#514674"],
+  ["ion-glow", "Ion Glow", "#36a89f", "#4c56d2", "#a64cb2", "#5394d1"],
+  ["redwood", "Redwood", "#284e3d", "#689655"],
+  ["garnet", "Garnet", "#a94160", "#5d293a"],
+  ["blue-hour", "Blue Hour", "#655cb5", "#2f255c"],
+  ["rust-valley", "Rust Valley", "#b36b51", "#804452"],
+  ["eventide", "Eventide", "#88658d", "#768fbc"],
+  ["tidal-pool", "Tidal Pool", "#2f8d94", "#315e87", "#273d61"],
+  ["stormglass", "Stormglass", "#36758f", "#5368a6", "#445b80"],
+  ["after-hours", "After Hours", "#23a598", "#855cba", "#c14f91"],
+  ["hibiscus-fizz", "Hibiscus Fizz", "#ca527f", "#d67c8a", "#f0ab73"],
+  ["polar-lights", "Polar Lights", "#338bab", "#489986", "#76c48c", "#7663b4"],
+  ["darkroom", "Darkroom", "#a87b58", "#644632"],
+  ["indigo-twilight", "Indigo Twilight", "#5049ac", "#392759"],
+  ["prism", "Prism", "#6a64d6", "#a54bba", "#d56d97", "#ce9448"],
+  ["ocean-drive", "Ocean Drive", "#5e7ad6", "#be5bab", "#e78883"],
+];
+const colorThemes = new Map([
+  ...lightThemes.map(([id, , ...colors]) => [id, { tone: "light", colors }]),
+  ...darkThemes.map(([id, , ...colors]) => [id, { tone: "dark", colors }]),
+]);
+const themeIds = new Set([...defaultThemes.map(([id]) => id), ...colorThemes.keys()]);
+const initialCustomTheme = { tone: "dark", colors: ["#406aa2", "#835caf"] };
+
+function validCustomTheme(value) {
+  return ["light", "dark"].includes(value?.tone) && Array.isArray(value.colors)
+    && value.colors.length >= 1 && value.colors.length <= 5
+    && value.colors.every(color => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color));
+}
+
 function readAppearance() {
-  const defaults = { theme: "system", density: "cozy", size: "medium" };
+  const defaults = { theme: "system", density: "cozy", size: "medium", darkSidebar: false, custom: initialCustomTheme };
   try {
     const saved = JSON.parse(localStorage.getItem(appearanceKey));
-    if (["system", "light", "dark"].includes(saved?.theme)) defaults.theme = saved.theme;
+    const hasCustom = validCustomTheme(saved?.custom);
+    if (themeIds.has(saved?.theme) || (saved?.theme === "custom" && hasCustom)) defaults.theme = saved.theme;
+    if (hasCustom) defaults.custom = saved.custom;
+    if (typeof saved?.darkSidebar === "boolean") defaults.darkSidebar = saved.darkSidebar;
     if (["cozy", "compact"].includes(saved?.density)) defaults.density = saved.density;
     if (["small", "medium", "large"].includes(saved?.size)) defaults.size = saved.size;
   } catch { /* The browser may disable local preferences. */ }
@@ -17,14 +66,32 @@ let appearance = readAppearance();
 let experienceRequest = 0;
 const profilePreviews = new Set();
 
-function applyAppearance() {
-  const theme = appearance.theme === "system" ? (systemDark.matches ? "dark" : "light") : appearance.theme;
-  Object.assign(document.documentElement.dataset, { theme, density: appearance.density, chatSize: appearance.size });
+function paintTheme(element, theme, palette) {
+  const tone = palette?.tone ?? (theme === "light" || theme === "system" ? "light" : "dark");
+  Object.assign(element.dataset, { theme, tone });
+  element.toggleAttribute("data-palette", Boolean(palette));
+  if (palette) {
+    const colors = palette.colors;
+    const background = colors.length === 1 ? colors[0] : `linear-gradient(145deg, ${colors.join(", ")})`;
+    element.style.setProperty("--palette-background", background);
+    element.style.setProperty("--palette-accent", colors[0]);
+  } else {
+    element.style.removeProperty("--palette-background");
+    element.style.removeProperty("--palette-accent");
+  }
 }
 
-function setAppearance(key, value) {
+function applyAppearance() {
+  const theme = appearance.theme === "system" ? (systemDark.matches ? "dark" : "light") : appearance.theme;
+  const root = document.documentElement;
+  paintTheme(root, theme, theme === "custom" ? appearance.custom : colorThemes.get(theme));
+  root.toggleAttribute("data-dark-sidebar", theme === "light" && appearance.darkSidebar);
+  Object.assign(root.dataset, { density: appearance.density, chatSize: appearance.size });
+}
+
+function setAppearance(changes) {
   const stick = current && nearBottom();
-  appearance = { ...appearance, [key]: value };
+  appearance = { ...appearance, ...changes };
   try { localStorage.setItem(appearanceKey, JSON.stringify(appearance)); } catch {}
   applyAppearance();
   if (stick) scrollBottom();
@@ -42,7 +109,7 @@ function optionGroup(key, title, choices, description) {
     input.name = key;
     input.value = value;
     input.checked = appearance[key] === value;
-    input.addEventListener("change", () => { if (input.checked) setAppearance(key, value); });
+    input.addEventListener("change", () => { if (input.checked) setAppearance({ [key]: value }); });
     const body = node("span", "preference-option-body");
     body.append(node("strong", "", label));
     if (summary) body.append(node("span", "", summary));
@@ -53,14 +120,120 @@ function optionGroup(key, title, choices, description) {
   return group;
 }
 
+function themeSwatch(theme, palette) {
+  const swatch = node("span", "theme-swatch");
+  swatch.setAttribute("aria-hidden", "true");
+  paintTheme(swatch, theme, palette);
+  swatch.append(node("span", "theme-swatch-rail"), node("span", "theme-swatch-chat"));
+  return swatch;
+}
+
+function themeOptions(title, choices) {
+  const group = node("fieldset", "preference-group theme-group");
+  group.append(node("legend", "", title));
+  const options = node("div", "theme-options");
+  for (const [value, label] of choices) {
+    const control = node("label", "theme-option");
+    const input = node("input", "theme-radio");
+    input.type = "radio";
+    input.name = "theme";
+    input.value = value;
+    input.checked = appearance.theme === value;
+    input.addEventListener("change", () => { if (input.checked) setAppearance({ theme: value }); });
+    control.append(input, themeSwatch(value, colorThemes.get(value)), node("span", "theme-option-name", label));
+    options.append(control);
+  }
+  group.append(options);
+  return group;
+}
+
+function customThemeEditor(panel) {
+  const section = node("details", "custom-theme");
+  section.open = appearance.theme === "custom";
+  section.append(node("summary", "", "Custom theme"));
+  const draft = { ...appearance.custom, colors: [...appearance.custom.colors] };
+  const swatch = themeSwatch("custom", draft);
+  const tone = node("select");
+  for (const [name, value] of [["Light", "light"], ["Dark", "dark"]]) {
+    const option = node("option", "", name);
+    option.value = value;
+    tone.append(option);
+  }
+  tone.value = draft.tone;
+  const toneLabel = node("label", "custom-tone");
+  toneLabel.append(node("span", "", "Base appearance"), tone);
+  tone.addEventListener("change", () => {
+    draft.tone = tone.value;
+    paintTheme(swatch, "custom", draft);
+  });
+  const colors = node("div", "custom-colors");
+  const add = button("Add color", "secondary", () => {
+    draft.colors.push("#6b969d");
+    renderColors();
+    colors.lastElementChild.querySelector("input").focus();
+  });
+  const remove = button("Remove last color", "secondary", () => {
+    draft.colors.pop();
+    renderColors();
+    if (remove.disabled) colors.lastElementChild.querySelector("input").focus();
+  });
+  const status = node("span", "custom-theme-status");
+  status.setAttribute("role", "status");
+  if (appearance.theme === "custom") status.textContent = "Custom theme active";
+  const apply = button("Apply custom theme", "primary", () => {
+    setAppearance({ theme: "custom", custom: { ...draft, colors: [...draft.colors] } });
+    const selected = panel.querySelector('input[name="theme"]:checked');
+    if (selected) selected.checked = false;
+    status.textContent = "Custom theme applied";
+  });
+  panel.addEventListener("change", event => {
+    if (event.target.name === "theme") status.textContent = "";
+  });
+  function renderColors() {
+    colors.replaceChildren();
+    draft.colors.forEach((value, index) => {
+      const label = node("label", "custom-color");
+      const input = node("input");
+      input.type = "color";
+      input.value = value;
+      input.addEventListener("input", () => {
+        draft.colors[index] = input.value;
+        paintTheme(swatch, "custom", draft);
+      });
+      label.append(node("span", "", `Color ${index + 1}`), input);
+      colors.append(label);
+    });
+    add.disabled = draft.colors.length === 5;
+    remove.disabled = draft.colors.length === 1;
+    paintTheme(swatch, "custom", draft);
+  }
+  const controls = node("div", "custom-theme-controls");
+  controls.append(add, remove, apply, status);
+  renderColors();
+  section.append(swatch, toneLabel, colors, controls);
+  return section;
+}
+
 function appearancePanel() {
   const panel = node("section", "settings-section");
+  const sidebar = node("label", "sidebar-preference");
+  const darkSidebar = node("input");
+  darkSidebar.type = "checkbox";
+  darkSidebar.checked = appearance.darkSidebar;
+  darkSidebar.addEventListener("change", () => setAppearance({ darkSidebar: darkSidebar.checked }));
+  const sidebarCopy = node("span", "preference-option-body");
+  sidebarCopy.append(node("strong", "", "Dark sidebar"), node("span", "", "For Light or System in light mode"));
+  sidebar.append(darkSidebar, sidebarCopy);
   panel.append(
     node("h3", "", "Appearance"),
-    optionGroup("theme", "Theme", [["light", "Light", "Bright surfaces"], ["dark", "Dark", "Low-light surfaces"], ["system", "System", "Follow your device"]]),
+    themeOptions("Default themes", defaultThemes),
+    sidebar,
+    themeOptions("Light color themes", lightThemes),
+    themeOptions("Dark color themes", darkThemes),
+    customThemeEditor(panel),
     optionGroup("density", "Message layout", [["cozy", "Cozy", "Avatars and more space"], ["compact", "Compact", "Tighter text without avatars"]]),
     optionGroup("size", "Chat text size", [["small", "Small"], ["medium", "Default"], ["large", "Large"]]),
-    node("p", "preference-copy", "Appearance changes apply immediately and are saved in this browser."),
+    node("p", "preference-copy", "Your appearance is saved on this device."),
   );
   return panel;
 }

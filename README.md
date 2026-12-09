@@ -32,12 +32,18 @@ The APK is a client for a [shared Cyrus instance](#share-an-instance). The phone
 - Catch up after a connection drops. The client resumes from a room revision or loads a snapshot when the revision has expired.
 - Review community access from the room details and export a community's roster, room structure, and visible message history as JSON.
 - Open profiles from chat and members. Customize a standard profile with an avatar and bio, or use Enhanced for a banner, palette, frame, and profile effect.
-- Change light, dark, and system appearance, chat density, and text size in User settings. Use Ctrl+K or Cmd+K to find a room or direct message.
+- Change your theme, chat density, and text size in User settings. Use Ctrl+K or Cmd+K to find a room or direct message.
 - Format chat with the composer toolbar or type Markdown directly. Cyrus supports emphasis, inline and fenced code, quotes, lists, and spoilers.
 
 - Create a **Voice** room to talk, turn on your camera, or share your screen and its audio. Audio sharing depends on the source and browser.
 
 Export is available to community owners. File attachments, community import, and Discord account integration remain outside this release.
+
+### Themes
+
+Open **User settings → Appearance** to select Light, Ash, Dark, Onyx, Midnight, or System. Enable **Dark sidebar** to keep conversations light with a darker room list. Browse the light and dark color palettes or build a custom theme with up to five colors. The theme applies immediately after selection and is saved on the current device.
+
+The palette catalog uses original Cyrus colors and names. REA inspection of Discord's public web bundle `web.3d274ae2dd08b124.js` found 24 built-in gradient definitions. Cyrus includes a palette for each, plus Ocean Drive for the documented seasonal pink and blue style. The official overview advertises 28 additional themes without naming them all. [Discord appearance guide](https://support.discord.com/hc/en-us/articles/207260127-How-to-Change-Discord-Color-Themes-and-Customize-Appearance-Settings) · [Discord theme overview](https://discord.com/blog/bring-your-vibe-to-discord-with-new-themes-in-nitro) · [Seasonal theme announcement](https://discord.com/blog/vice-city-theme-available-in-discord)
 
 ### Voice and screen sharing
 
