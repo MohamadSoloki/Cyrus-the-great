@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Cyrus</title>
+  <link rel="icon" href="/cyrus.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main id="auth" class="auth" hidden>
+    <div class="auth-panel">
+      <a class="brand" href="/" aria-label="Cyrus home"><img src="/cyrus.svg" alt="" width="42" height="42"><span>Cyrus</span></a>
+      <section class="auth-card" aria-labelledby="auth-title">
+        <h1 id="auth-title">Welcome to Cyrus</h1>
+        <p id="auth-summary">Sign in to your communities and conversations.</p>
+        <div class="auth-tabs" aria-label="Account action">
+          <button type="button" class="active" id="sign-in-tab" aria-pressed="true">Sign in</button>
+          <button type="button" id="register-tab" aria-pressed="false">Create account</button>
+        </div>
+        <form id="auth-form">
+          <label id="name-field" hidden>Display name<input name="name" maxlength="50" autocomplete="nickname" placeholder="How people will see you"></label>
+          <label>Handle<input name="handle" required minlength="3" maxlength="24" pattern="[A-Za-z0-9_]+" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="your_handle"></label>
+          <label>Password<input type="password" name="password" required maxlength="256" autocomplete="current-password" placeholder="Your password"></label>
+          <p class="form-error" id="auth-error" role="alert"></p>
+          <button class="primary auth-submit" id="auth-submit" type="submit">Sign in</button>
+        </form>
+      </section>
+    </div>
+    <div class="auth-art" aria-hidden="true">
+      <div class="auth-grid"></div>
+      <div class="auth-orbit orbit-outer"></div><div class="auth-orbit orbit-inner"></div>
+      <div class="auth-symbol"><img src="/cyrus.svg" alt="" width="124" height="124"></div>
+      <i class="art-point point-one"></i><i class="art-point point-two"></i><i class="art-point point-three"></i>
+    </div>
+  </main>
+
+  <div id="workspace" class="workspace" hidden>
+    <header class="topbar">
+      <button id="nav-toggle" class="icon-button mobile-nav" type="button" aria-label="Show conversations" aria-controls="sidebar" aria-expanded="false" data-icon="menu"></button>
+      <button class="brand brand-button" id="home-button" type="button"><img src="/cyrus.svg" alt="" width="34" height="34"><span>Cyrus</span></button>
+      <div class="top-tools">
+        <div id="connection-wrap" class="connection"><span class="status-dot"></span><span id="connection">Ready</span></div>
+        <button id="profile-button" class="profile-button" type="button" aria-label="Your profile"><span class="avatar mini" id="profile-avatar"></span><span id="profile-name"></span><span data-icon="chevron"></span></button>
+      </div>
+    </header>
+
+    <div class="app-layout">
+      <aside class="sidebar" id="sidebar" aria-label="Conversations">
+        <div class="sidebar-head"><h2>Conversations</h2><button class="icon-button" id="join-button" aria-label="Join a community" title="Join a community" data-icon="enter"></button></div>
+        <div class="sidebar-scroll">
+          <section aria-labelledby="community-heading">
+            <div class="nav-heading"><h3 id="community-heading">Communities</h3><button class="small-icon" id="create-button" aria-label="Create community" title="Create community" data-icon="plus"></button></div>
+            <div class="nav-list" id="space-list"></div>
+          </section>
+          <section id="room-section" aria-labelledby="rooms-heading" hidden>
+            <div class="nav-heading"><h3 id="rooms-heading">Rooms</h3><button class="small-icon" id="room-button" aria-label="Create room" title="Create room" data-icon="plus"></button></div>
+            <div class="nav-list" id="room-list"></div>
+          </section>
+          <section aria-labelledby="direct-heading">
+            <div class="nav-heading"><h3 id="direct-heading">Direct messages</h3><button class="small-icon" id="direct-button" aria-label="New direct message" title="New direct message" data-icon="plus"></button></div>
+            <div class="nav-list" id="direct-list"></div>
+          </section>
+        </div>
+        <footer class="sidebar-footer"><span data-icon="server"></span><span id="instance-label"></span></footer>
+      </aside>
+
+      <main class="conversation" id="main">
+        <section id="welcome" class="welcome">
+          <span class="welcome-icon" data-icon="chat"></span>
+          <h1>Your conversations start here.</h1>
+          <p>Create a community, join with an invite, or message someone on this Cyrus instance.</p>
+          <div class="welcome-actions">
+            <button type="button" class="primary" data-action="create"><span data-icon="plus"></span>Create community</button>
+            <button type="button" class="secondary" data-action="join">Join a community</button>
+            <button type="button" class="text-button" data-action="direct">New direct message</button>
+          </div>
+        </section>
+        <div id="thread" class="thread" hidden>
+          <header class="thread-header">
+            <span class="thread-icon" id="thread-icon" data-icon="hash"></span>
+            <div class="thread-heading"><div id="thread-context" class="thread-context"></div><h1 id="thread-name"></h1></div>
+            <div class="thread-tools">
+              <button id="search-button" class="tool-button" type="button" aria-label="Search messages" title="Search messages"><span data-icon="search"></span><span class="tool-label">Search</span></button>
+              <button id="details-button" class="icon-button" type="button" aria-expanded="true" aria-controls="details" aria-label="Conversation details" title="Conversation details" data-icon="panel"></button>
+            </div>
+          </header>
+          <div id="timeline" class="timeline" tabindex="0" aria-label="Message history">
+            <div class="message-column">
+              <div id="older-wrap" class="older-wrap" hidden><button class="secondary" id="older-button" type="button">Load older messages</button></div>
+              <div class="room-intro" id="room-intro">
+                <span class="room-intro-icon" id="intro-icon" data-icon="hash"></span>
+                <h2 id="intro-title"></h2>
+                <p id="intro-summary"></p>
+              </div>
+              <ol id="messages" class="messages" aria-label="Messages"></ol>
+            </div>
+          </div>
+          <div class="composer-wrap">
+            <form id="composer" class="composer">
+              <div id="composer-context" class="composer-context" hidden><span data-icon="reply"></span><span id="composer-context-text"></span><button type="button" class="small-icon" id="cancel-context" aria-label="Cancel reply or edit" data-icon="x"></button></div>
+              <div class="composer-entry">
+                <label class="sr-only" for="compose-text">Message</label>
+                <textarea id="compose-text" name="message" rows="1" maxlength="4000" required placeholder="Write a message…"></textarea>
+                <button class="primary send-button" type="submit" id="send-button"><span id="send-label">Send</span><span data-icon="send"></span></button>
+              </div>
+            </form>
+            <div class="composer-note"><span>Enter to send · Shift + Enter for a new line</span><span id="composer-error" role="alert"></span></div>
+          </div>
+        </div>
+      </main>
+
+      <aside id="details" class="details" aria-label="Conversation details" hidden>
+        <header class="details-head"><h2>Details</h2><button id="close-details" class="small-icon" type="button" aria-label="Close details" data-icon="x"></button></header>
+        <div id="details-content"></div>
+      </aside>
+    </div>
+  </div>
+
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-header"><h2 id="dialog-title"></h2><button id="dialog-close" class="icon-button" type="button" aria-label="Close dialog" data-icon="x"></button></div>
+    <div id="dialog-content"></div>
+  </dialog>
+  <div class="toast" id="toast" role="status" hidden></div>
+  <div class="sr-only" id="announce" role="status"></div>
+</body>
+</html>

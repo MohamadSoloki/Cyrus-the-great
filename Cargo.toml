@@ -1,0 +1,19 @@
+[package]
+name = "cyrus"
+version = "0.1.0"
+edition = "2024"
+description = "A self-hosted community messenger"
+
+[dependencies]
+argon2 = "0.5"
+axum = { version = "0.8", features = ["ws"] }
+rusqlite = { version = "0.38", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

@@ -1,0 +1,945 @@
+"use strict";
+
+const $ = id => document.getElementById(id);
+const paths = {
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  enter: '<path d="M10 17l5-5-5-5m5 5H3m11-8h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  hash: '<path d="M10 3 8 21m8-18-2 18M4 9h16M3 15h16"/>',
+  chat: '<path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2 1.4-5.3a7.5 7.5 0 0 1 7.1-11.7h1A7.5 7.5 0 0 1 20 11.5Z"/><path d="M8 11.5h8"/>',
+  search: '<circle cx="10.8" cy="10.8" r="5.8"/><path d="m15 15 4.5 4.5"/>',
+  panel: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M14 5v14"/>',
+  x: '<path d="m6 6 12 12M18 6 6 18"/>',
+  send: '<path d="m3 4 18 8-18 8 3-8-3-8Zm3 8h15"/>',
+  reply: '<path d="m9 10-5 5 5 5M4 15h11a4 4 0 0 0 4-4V5"/>',
+  heart: '<path d="M20.5 9c0 3-4.1 5.9-8.5 9.5C7.6 14.9 3.5 12 3.5 9a4 4 0 0 1 8.5-.9A4 4 0 0 1 20.5 9Z"/>',
+  edit: '<path d="m5 15-1 5 5-1L20 8l-4-4L5 15Zm9-9 4 4"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7"/>',
+  server: '<rect x="4" y="5" width="16" height="6" rx="2"/><rect x="4" y="13" width="16" height="6" rx="2"/><path d="M7.5 8h.1m-.1 8h.1"/>',
+  users: '<circle cx="9" cy="8" r="3"/><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m1-14a3 3 0 0 1 0 6m2 2a4 4 0 0 1 3 4v2"/>',
+};
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.7");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = paths[name];
+  return svg;
+}
+
+for (const el of document.querySelectorAll("[data-icon]")) {
+  el.append(icon(el.dataset.icon));
+}
+
+function node(tag, className = "", copy = "") {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (copy) element.textContent = copy;
+  return element;
+}
+
+function button(copy, className, action, symbol) {
+  const element = node("button", className, symbol ? "" : copy);
+  element.type = "button";
+  if (symbol) {
+    element.title = copy;
+    element.setAttribute("aria-label", copy);
+    element.append(icon(symbol));
+  }
+  element.addEventListener("click", action);
+  return element;
+}
+
+function avatar(name, id, type = "") {
+  const el = node("span", `avatar ${type}`);
+  setAvatar(el, name, id);
+  return el;
+}
+
+function setAvatar(el, name, id) {
+  el.dataset.tone = String(Number(id) % 5);
+  el.textContent = name.trim().split(/\s+/).slice(0, 2).map(word => [...word][0] || "").join("").toUpperCase();
+  el.setAttribute("aria-hidden", "true");
+}
+
+class RequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function api(path, method = "GET", data, signal) {
+  let response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method, signal,
+      headers: data === undefined ? undefined : { "Content-Type": "application/json" },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    });
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new RequestError(0, "Cyrus is unreachable. Check the connection and try again.");
+  }
+  if (response.status === 204) return null;
+  const value = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new RequestError(response.status, value?.error || "Cyrus could not complete that request.");
+  }
+  return value;
+}
+
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });
+const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+let home = null;
+let current = null;
+let selectedSpace = null;
+let detailsOpen = window.innerWidth > 820;
+let authMode = "login";
+let toastTimer;
+let navRefresh = null;
+const drafts = new Map();
+
+function toast(message) {
+  $("toast").textContent = message;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, 4200);
+}
+
+function status(message, offline = false) {
+  $("connection").textContent = message;
+  $("connection-wrap").classList.toggle("offline", offline);
+}
+
+function changeAuth(mode) {
+  authMode = mode;
+  const creating = mode === "register";
+  $("auth-title").textContent = creating ? "Create your account" : "Welcome to Cyrus";
+  $("auth-summary").textContent = creating
+    ? "Choose a handle to join conversations on this Cyrus instance."
+    : "Sign in to your communities and conversations.";
+  for (const [id, active] of [["sign-in-tab", !creating], ["register-tab", creating]]) {
+    $(id).classList.toggle("active", active);
+    $(id).setAttribute("aria-pressed", String(active));
+  }
+  $("name-field").hidden = !creating;
+  $("auth-form").elements.name.required = creating;
+  const password = $("auth-form").elements.password;
+  password.autocomplete = creating ? "new-password" : "current-password";
+  password.minLength = creating ? 8 : 0;
+  password.placeholder = creating ? "At least 8 characters" : "Your password";
+  $("auth-submit").textContent = creating ? "Create account" : "Sign in";
+  $("auth-error").textContent = "";
+}
+
+function showAuth() {
+  stopThread();
+  home = null;
+  navRefresh = null;
+  selectedSpace = null;
+  drafts.clear();
+  if ($("dialog").open) $("dialog").close();
+  $("workspace").hidden = true;
+  $("auth").hidden = false;
+  $("auth-form").reset();
+  changeAuth("login");
+}
+
+function showWorkspace() {
+  $("auth").hidden = true;
+  $("auth-form").reset();
+  $("workspace").hidden = false;
+  $("instance-label").textContent = location.hostname === "127.0.0.1" ? "Local instance" : location.hostname;
+  renderSidebar();
+}
+
+async function launch() {
+  try {
+    home = await api("/home");
+    showWorkspace();
+    const saved = readLastRoom();
+    const room = home.rooms.find(item => item.id === saved) || home.rooms[0];
+    if (room) await openRoom(room.id);
+    else showWelcome();
+  } catch (error) {
+    showAuth();
+    if (error.status !== 401) $("auth-error").textContent = error.message;
+  }
+}
+
+function readLastRoom() {
+  try { return Number(localStorage.getItem(`cyrus.room.${home.user.id}`)); } catch { return 0; }
+}
+
+function shareLastRoom(id) {
+  try { localStorage.setItem(`cyrus.room.${home.user.id}`, String(id)); } catch { /* Optional preference. */ }
+}
+
+function currentSpace() {
+  return home?.spaces.find(space => space.id === selectedSpace);
+}
+
+function canManage(space) {
+  return Boolean(space && space.role !== "member");
+}
+
+function navButton(name, active, visual, action, unread = false) {
+  const el = button(name, active ? "active" : "", action);
+  el.replaceChildren(visual, node("span", "nav-label", name));
+  if (active) el.setAttribute("aria-current", "true");
+  if (unread) {
+    el.append(node("span", "unread"));
+    el.setAttribute("aria-label", `${name}, unread messages`);
+  }
+  return el;
+}
+
+function list(id, items, key, create, emptyCopy) {
+  const el = $(id);
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  el.replaceChildren(...(items.length ? items.map(create) : [node("p", "nav-empty", emptyCopy)]));
+}
+
+function renderSidebar() {
+  if (!home) return;
+  const space = currentSpace();
+  const rooms = home.rooms.filter(room => room.space_id === selectedSpace);
+  const directs = home.rooms.filter(room => room.space_id === null);
+  const active = current?.room.id;
+  $("profile-name").textContent = home.user.name;
+  setAvatar($("profile-avatar"), home.user.name, home.user.id);
+  list("space-list", home.spaces, JSON.stringify([home.spaces, selectedSpace]), item =>
+    navButton(item.name, item.id === selectedSpace, avatar(item.name, item.id, "nav-icon"), () => openSpace(item.id)),
+  "No communities yet.");
+  $("room-section").hidden = !space;
+  $("room-button").hidden = !canManage(space);
+  if (space) {
+    list("room-list", rooms, JSON.stringify([rooms, active]), item =>
+      navButton(item.name, item.id === active, icon("hash"), () => openRoom(item.id), item.unread),
+    "No rooms yet.");
+  }
+  list("direct-list", directs, JSON.stringify([directs, active]), item =>
+    navButton(item.name, item.id === active, avatar(item.name, item.id, "nav-icon"), () => openRoom(item.id), item.unread),
+  "No direct messages yet.");
+}
+
+function setSidebar(open) {
+  $("sidebar").classList.toggle("open", open);
+  $("nav-toggle").setAttribute("aria-expanded", String(open));
+  $("nav-toggle").setAttribute("aria-label", open ? "Hide conversations" : "Show conversations");
+}
+
+function setDetails(open) {
+  detailsOpen = open;
+  $("details").hidden = !open || !current;
+  $("details-button").setAttribute("aria-expanded", String(open && Boolean(current)));
+  if (open && current) renderDetails(current);
+}
+
+async function refreshHome() {
+  if (!home) return;
+  if (navRefresh) return navRefresh;
+  const account = home.user.id;
+  const refresh = (async () => {
+    try {
+      const next = await api("/home");
+      if (home?.user.id !== account) return;
+      home = next;
+      if (current) {
+        const room = home.rooms.find(item => item.id === current.room.id);
+        if (!room) {
+          toast("You no longer have access to that conversation.");
+          showWelcome();
+          return;
+        }
+        current.room = room;
+      }
+      if (!currentSpace()) selectedSpace = null;
+      renderSidebar();
+    } catch (error) {
+      if (error.status === 401) showAuth();
+      else throw error;
+    }
+  })();
+  navRefresh = refresh;
+  try { await refresh; } finally { if (navRefresh === refresh) navRefresh = null; }
+}
+
+function openSpace(id) {
+  if (current?.room.space_id === id) { setSidebar(false); return; }
+  const room = home.rooms.find(item => item.space_id === id);
+  if (room) openRoom(room.id);
+}
+
+function stopThread() {
+  if (!current) return;
+  const thread = current;
+  current = null;
+  clearTimeout(thread.retry);
+  clearTimeout(thread.readTimer);
+  thread.controller.abort();
+  if (thread.socket) thread.socket.close();
+}
+
+function showWelcome() {
+  stopThread();
+  selectedSpace = null;
+  $("thread").hidden = true;
+  $("welcome").hidden = false;
+  $("details").hidden = true;
+  status("Ready");
+  renderSidebar();
+}
+
+async function openRoom(id) {
+  if (current?.room.id === id) { setSidebar(false); return; }
+  const room = home?.rooms.find(item => item.id === id);
+  if (!room) return;
+  stopThread();
+  const thread = {
+    room, controller: new AbortController(), items: new Map(), revision: null, older: false,
+    socket: null, retry: null, delay: 500, readTimer: null, lastRead: 0,
+    syncing: false, pendingSync: false, loadingOlder: false, context: null, sendPending: false,
+  };
+  current = thread;
+  selectedSpace = room.space_id;
+  shareLastRoom(id);
+  $("thread").hidden = false;
+  $("welcome").hidden = true;
+  $("thread-name").textContent = room.name;
+  $("thread-context").textContent = currentSpace()?.name || "Direct message";
+  $("thread-icon").replaceChildren(icon(room.space_id ? "hash" : "chat"));
+  $("intro-icon").replaceChildren(icon(room.space_id ? "hash" : "chat"));
+  $("intro-title").textContent = room.space_id ? `#${room.name}` : room.name;
+  $("intro-summary").textContent = room.topic || (room.space_id ? "This is the beginning of the room." : "This is the beginning of your direct conversation.");
+  $("compose-text").placeholder = room.space_id ? `Message #${room.name}` : `Message ${room.name}`;
+  $("compose-text").value = drafts.get(id)?.content || "";
+  $("composer-error").textContent = "";
+  $("send-button").disabled = false;
+  refreshComposer();
+  renderTimeline(thread);
+  setDetails(detailsOpen);
+  setSidebar(false);
+  renderSidebar();
+  status("Connecting");
+  connect(thread);
+  await sync(thread);
+}
+
+function connect(thread) {
+  if (current !== thread) return;
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(`${protocol}//${location.host}/api/rooms/${thread.room.id}/live`);
+  thread.socket = socket;
+  socket.addEventListener("open", () => {
+    if (current !== thread) return;
+    const resumed = thread.delay > 500;
+    thread.delay = 500;
+    status("Connected");
+    if (resumed) refreshHome().catch(() => {});
+    sync(thread);
+  });
+  socket.addEventListener("message", event => {
+    if (current !== thread) return;
+    if (event.data === "refresh") {
+      refreshHome().then(() => { if (!$("details").hidden && current === thread) renderDetails(thread); }).catch(() => {});
+    }
+    sync(thread);
+  });
+  socket.addEventListener("close", event => {
+    if (current !== thread) return;
+    thread.socket = null;
+    status("Reconnecting", true);
+    if (event.code === 1008) refreshHome().catch(() => {});
+    thread.retry = setTimeout(() => connect(thread), thread.delay);
+    thread.delay = Math.min(8000, thread.delay * 2);
+  });
+}
+
+function nearBottom() {
+  const timeline = $("timeline");
+  return timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 72;
+}
+
+function scrollBottom() {
+  $("timeline").scrollTop = $("timeline").scrollHeight;
+}
+
+function scheduleRead(thread) {
+  if (current !== thread || document.hidden || !nearBottom()) return;
+  clearTimeout(thread.readTimer);
+  thread.readTimer = setTimeout(async () => {
+    if (current !== thread || document.hidden || !nearBottom()) return;
+    const latest = Math.max(0, ...thread.items.keys());
+    if (latest <= thread.lastRead) return;
+    try {
+      await api(`/rooms/${thread.room.id}/read`, "POST", { through: latest });
+      thread.lastRead = latest;
+      if (current !== thread) return;
+      thread.room.unread = false;
+      renderSidebar();
+    } catch { /* The next scroll or connection update can retry. */ }
+  }, 300);
+}
+
+async function sync(thread) {
+  if (current !== thread) return;
+  if (thread.syncing || thread.loadingOlder) { thread.pendingSync = true; return; }
+  thread.syncing = true;
+  const path = `/rooms/${thread.room.id}`;
+  try {
+    do {
+      thread.pendingSync = false;
+      const initial = thread.revision === null;
+      let payload = initial ? null : await api(`${path}/events?after=${thread.revision}`, "GET", undefined, thread.controller.signal);
+      if (current !== thread) return;
+      if (!initial && !payload.reset && payload.revision === thread.revision) continue;
+      const stick = initial || nearBottom();
+      const previousNewest = Math.max(0, ...thread.items.keys());
+      if (initial || payload.reset) {
+        payload = await api(`${path}/history`, "GET", undefined, thread.controller.signal);
+        if (current !== thread) return;
+        thread.items.clear();
+        thread.older = payload.older;
+      }
+      const minimum = thread.older && thread.items.size ? Math.min(...thread.items.keys()) : 0;
+      const changes = new Map(payload.messages.map(item => [item.id, item]));
+      for (const item of payload.messages) {
+        if (item.content === null) thread.items.delete(item.id);
+        else if (item.id >= minimum) thread.items.set(item.id, item);
+      }
+      for (const item of thread.items.values()) {
+        const reply = changes.get(item.reply_to);
+        if (reply) item.reply_preview = reply.content?.slice(0, 120) ?? null;
+      }
+      thread.revision = payload.revision;
+      renderTimeline(thread);
+      if (stick) scrollBottom();
+      scheduleRead(thread);
+      if (!initial && payload.messages.some(item => item.id > previousNewest && item.user.id !== home.user.id)) {
+        $("announce").textContent = `New message in ${thread.room.name}.`;
+      }
+    } while (thread.pendingSync && current === thread);
+  } catch (error) {
+    if (current !== thread || error.name === "AbortError") return;
+    if (error.status === 401) showAuth();
+    else if (error.status === 404) refreshHome().catch(() => {});
+    else status("Reconnecting", true);
+  } finally { thread.syncing = false; }
+}
+
+async function olderMessages(thread) {
+  if (thread !== current || !thread.older || !thread.items.size || thread.syncing || thread.loadingOlder) return;
+  const control = $("older-button");
+  control.disabled = true;
+  thread.loadingOlder = true;
+  try {
+    const before = Math.min(...thread.items.keys());
+    const data = await api(`/rooms/${thread.room.id}/history?before=${before}`, "GET", undefined, thread.controller.signal);
+    if (thread !== current) return;
+    const timeline = $("timeline");
+    const height = timeline.scrollHeight;
+    const scroll = timeline.scrollTop;
+    for (const item of data.messages) thread.items.set(item.id, item);
+    thread.older = data.older;
+    renderTimeline(thread);
+    timeline.scrollTop = scroll + timeline.scrollHeight - height;
+  } catch (error) {
+    if (error.name !== "AbortError") toast(error.message);
+  } finally {
+    thread.loadingOlder = false;
+    control.disabled = false;
+    sync(thread);
+  }
+}
+
+function messageRow(thread, item) {
+  const entry = node("li", "message");
+  entry.dataset.id = item.id;
+  const body = node("div", "message-body");
+  const byline = node("div", "message-byline");
+  const stamp = new Date(item.created * 1000);
+  const time = node("time", "", timeFormat.format(stamp));
+  time.dateTime = stamp.toISOString();
+  byline.append(node("strong", "", item.user.name), time);
+  if (item.edited) byline.append(node("span", "edited", "edited"));
+  body.append(byline);
+  if (item.reply_to) {
+    const parent = thread.items.get(item.reply_to);
+    const preview = button("Go to original message", "reply-preview", () => jumpTo(item.reply_to), "reply");
+    preview.append(node("span", "", parent?.content || item.reply_preview || "Original message unavailable"));
+    body.append(preview);
+  }
+  body.append(node("p", "message-copy", item.content));
+  if (item.likes) {
+    const reaction = button(item.liked ? "Remove like" : "Like message", "like-chip", () => likeMessage(thread, item), "heart");
+    reaction.append(node("span", "", String(item.likes)));
+    reaction.setAttribute("aria-pressed", String(item.liked));
+    body.append(reaction);
+  }
+  const actions = node("div", "message-actions");
+  actions.append(
+    button("Reply to message", "small-icon", () => setContext("reply", item), "reply"),
+    button(item.liked ? "Remove like" : "Like message", "small-icon", () => likeMessage(thread, item), "heart"),
+  );
+  const own = item.user.id === home.user.id;
+  if (own) actions.append(button("Edit message", "small-icon", () => setContext("edit", item), "edit"));
+  if (own || canManage(currentSpace())) actions.append(button("Delete message", "small-icon", () => confirmDelete(thread, item), "trash"));
+  entry.append(avatar(item.user.name, item.user.id), body, actions);
+  return entry;
+}
+
+function renderTimeline(thread) {
+  if (current !== thread) return;
+  const list = $("messages");
+  const focus = document.activeElement;
+  const focusedRow = focus?.closest(".message");
+  const focusedLabel = focusedRow && focus.getAttribute("aria-label");
+  const output = document.createDocumentFragment();
+  const messages = [...thread.items.values()].sort((a, b) => a.id - b.id);
+  let date;
+  for (const item of messages) {
+    const next = dateFormat.format(new Date(item.created * 1000));
+    if (next !== date) {
+      output.append(node("li", "day-divider", next));
+      date = next;
+    }
+    output.append(messageRow(thread, item));
+  }
+  $("older-wrap").hidden = !thread.older;
+  $("room-intro").hidden = thread.older;
+  list.replaceChildren(output);
+  if (focusedLabel) {
+    const replacement = [...list.querySelectorAll(`[data-id="${focusedRow.dataset.id}"] button`)]
+      .find(el => el.getAttribute("aria-label") === focusedLabel);
+    replacement?.focus({ preventScroll: true });
+  }
+}
+
+function jumpTo(id) {
+  const row = $("messages").querySelector(`[data-id="${id}"]`);
+  if (!row) {
+    toast("This message is outside the loaded history.");
+    return;
+  }
+  row.scrollIntoView({ block: "center" });
+  row.classList.add("mark");
+  setTimeout(() => row.classList.remove("mark"), 2200);
+}
+
+function resizeComposer() {
+  const input = $("compose-text");
+  input.rows = 1;
+  const currentLines = Math.round((input.scrollHeight - 16) / 20.3);
+  input.rows = Math.max(1, Math.min(5, currentLines));
+}
+
+function refreshComposer() {
+  const context = current?.context;
+  $("composer-context").hidden = !context;
+  $("composer-context-text").textContent = !context ? "" : context.type === "edit"
+    ? "Editing your message"
+    : `Replying to ${context.item.user.name}`;
+  $("send-label").textContent = context?.type === "edit" ? "Save" : "Send";
+  resizeComposer();
+}
+
+function setContext(type, item) {
+  if (!current || current.sendPending) return;
+  current.context = { type, item };
+  if (type === "edit") $("compose-text").value = item.content;
+  else $("compose-text").value = drafts.get(current.room.id)?.content || "";
+  refreshComposer();
+  $("compose-text").focus();
+}
+
+function clearContext() {
+  if (!current || current.sendPending) return;
+  const editing = current.context?.type === "edit";
+  current.context = null;
+  if (editing) $("compose-text").value = drafts.get(current.room.id)?.content || "";
+  refreshComposer();
+}
+
+async function sendMessage(event) {
+  event.preventDefault();
+  const thread = current;
+  const content = $("compose-text").value.trim();
+  if (!thread || thread.sendPending || !content) return;
+  thread.sendPending = true;
+  $("send-button").disabled = true;
+  $("composer-error").textContent = "";
+  const context = thread.context;
+  const path = `/rooms/${thread.room.id}/messages`;
+  try {
+    if (context?.type === "edit") {
+      await api(`${path}/${context.item.id}`, "PATCH", { content });
+    } else {
+      const replyTo = context?.item.id ?? null;
+      const previous = drafts.get(thread.room.id);
+      const nonce = previous?.sentContent === content && previous.replyTo === replyTo ? previous.nonce : crypto.randomUUID();
+      drafts.set(thread.room.id, { content: $("compose-text").value, sentContent: content, replyTo, nonce });
+      await api(path, "POST", { content, reply_to: replyTo, nonce });
+      if (drafts.get(thread.room.id)?.nonce === nonce) {
+        if (drafts.get(thread.room.id).content.trim() === content) drafts.delete(thread.room.id);
+      }
+    }
+    thread.context = null;
+    if (thread !== current) return;
+    $("compose-text").value = drafts.get(thread.room.id)?.content || "";
+    refreshComposer();
+    await sync(thread);
+    if (current === thread && context?.type !== "edit") scrollBottom();
+  } catch (error) {
+    if (current === thread) $("composer-error").textContent = error.message;
+  } finally {
+    thread.sendPending = false;
+    if (current === thread) {
+      $("send-button").disabled = false;
+      $("compose-text").focus();
+    }
+  }
+}
+
+async function likeMessage(thread, item) {
+  try {
+    await api(`/rooms/${thread.room.id}/messages/${item.id}/like`, "POST", { liked: !item.liked });
+    await sync(thread);
+  } catch (error) { toast(error.message); }
+}
+
+function dialog(title, children) {
+  $("dialog-title").textContent = title;
+  $("dialog-content").replaceChildren(...children);
+  if (! $("dialog").open) $("dialog").showModal();
+}
+
+function formDialog(title, fields, label, action, description, extra = []) {
+  const form = node("form");
+  if (description) form.append(node("p", "dialog-description", description));
+  for (const field of fields) {
+    const wrapper = node("label", "", field.label);
+    const input = node("input");
+    input.name = field.name;
+    input.maxLength = field.max || 160;
+    input.required = !field.optional;
+    input.placeholder = field.placeholder || "";
+    input.value = field.value || "";
+    input.autocomplete = "off";
+    if (field.pattern) input.pattern = field.pattern;
+    wrapper.append(input);
+    form.append(wrapper);
+  }
+  const error = node("p", "form-error");
+  error.setAttribute("role", "alert");
+  const submit = node("button", "primary", label);
+  submit.type = "submit";
+  const actions = node("div", "dialog-buttons");
+  actions.append(...extra, submit);
+  form.append(error, actions);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    error.textContent = "";
+    try {
+      await action(Object.fromEntries(new FormData(form)));
+      if ($("dialog-content").contains(form)) $("dialog").close();
+    } catch (failure) { error.textContent = failure.message; }
+    finally { submit.disabled = false; }
+  });
+  dialog(title, [form]);
+  (form.querySelector("input") || submit).focus();
+}
+
+function confirmDelete(thread, item) {
+  formDialog("Delete message?", [], "Delete message", async () => {
+    await api(`/rooms/${thread.room.id}/messages/${item.id}`, "DELETE");
+    if (thread.context?.item.id === item.id && current === thread) clearContext();
+    await sync(thread);
+  }, "This removes the message for everyone in the conversation.",
+  [button("Cancel", "secondary", () => $("dialog").close())]);
+}
+
+async function renderDetails(thread) {
+  if (!current || current !== thread || $("details").hidden) return;
+  const space = currentSpace();
+  const about = node("section", "detail-block");
+  about.append(node("h3", "", space ? "Room topic" : "Direct message"),
+    node("p", "", thread.room.topic || (space ? "No topic has been set." : `Only you and ${thread.room.name} can see this conversation.`)));
+  $("details-content").replaceChildren(about);
+  if (!space) return;
+  const block = node("section", "detail-block");
+  block.append(node("h3", "", "Your access"), node("p", "", ({
+    owner: "Owner · Manage rooms, invitations, members, and exports.",
+    moderator: "Moderator · Manage rooms and invitations, and moderate messages.",
+    member: "Member · Read, post, and react in community rooms.",
+  })[space.role]));
+  if (canManage(space)) block.append(button("Create invitation", "secondary", () => invite(space)));
+  if (space.role === "owner") {
+    const link = node("a", "text-button", "Export community");
+    link.href = `/api/spaces/${space.id}/export`;
+    link.download = "";
+    block.append(link);
+  }
+  $("details-content").append(block);
+  try {
+    const members = await api(`/spaces/${space.id}/members`);
+    if (!block.isConnected || current !== thread) return;
+    const roster = node("section", "detail-block");
+    roster.append(node("h3", "", `Members · ${members.length}`));
+    for (const member of members) {
+      const row = node("div", "member-row");
+      const meta = node("div", "member-meta");
+      meta.append(node("span", "member-label", member.user.name), node("span", "member-role", member.role));
+      row.append(avatar(member.user.name, member.user.id, "mini"), meta);
+      if (member.user.id !== home.user.id) {
+        row.append(button(`Message ${member.user.name}`, "small-icon", () => openDirect(member.user.handle), "chat"));
+        if (member.role !== "owner" && (space.role === "owner" || (space.role === "moderator" && member.role === "member"))) {
+          row.append(button(`Manage ${member.user.name}`, "small-icon", () => manageMember(space, member), "edit"));
+        }
+      }
+      roster.append(row);
+    }
+    $("details-content").append(roster);
+  } catch (error) {
+    if (block.isConnected) block.append(node("p", "form-error", error.message));
+  }
+}
+
+function createCommunity() {
+  formDialog("Create a community", [{ name: "name", label: "Community name", max: 60, placeholder: "e.g. Studio North" }],
+    "Create community", async data => {
+      const result = await api("/spaces", "POST", data);
+      await refreshHome();
+      await openRoom(result.room_id);
+    }, "Your community starts with a general room. Invite others from the room details.");
+}
+
+function joinCommunity() {
+  formDialog("Join a community", [{ name: "code", label: "Invitation code", max: 32, pattern: "[A-Fa-f0-9]{32}", placeholder: "Paste a 32-character code" }],
+    "Join community", async data => {
+      const result = await api("/spaces/join", "POST", data);
+      await refreshHome();
+      await openRoom(result.room_id);
+    }, "Ask a community owner or moderator for an invitation.");
+}
+
+function createRoom() {
+  const space = currentSpace();
+  if (!canManage(space)) return;
+  formDialog("Create a room", [
+    { name: "name", label: "Room name", max: 40, pattern: "[a-z0-9\\-]+", placeholder: "e.g. project-notes" },
+    { name: "topic", label: "Topic (optional)", optional: true, placeholder: "What is this room for?" },
+  ], "Create room", async data => {
+    const result = await api(`/spaces/${space.id}/rooms`, "POST", data);
+    await refreshHome();
+    await openRoom(result.room_id);
+  });
+}
+
+async function openDirect(handle) {
+  try {
+    const result = await api("/direct", "POST", { handle });
+    await refreshHome();
+    await openRoom(result.room_id);
+  } catch (error) { toast(error.message); }
+}
+
+function directMessage() {
+  formDialog("New direct message", [{ name: "handle", label: "Cyrus handle", max: 24, placeholder: "e.g. alex" }],
+    "Open conversation", async data => {
+      const result = await api("/direct", "POST", data);
+      await refreshHome();
+      await openRoom(result.room_id);
+    }, "Enter the handle of someone on this Cyrus instance.");
+}
+
+async function invite(space) {
+  try {
+    const result = await api(`/spaces/${space.id}/invite`, "POST", {});
+    const note = node("p", "", `Share this code with someone on this Cyrus instance. It expires on ${dateFormat.format(new Date(result.expires * 1000))}.`);
+    const label = node("label", "field-label", "Invitation code");
+    const field = node("input");
+    field.value = result.code;
+    field.readOnly = true;
+    label.append(field);
+    const actions = node("div", "dialog-buttons");
+    actions.append(button("Copy code", "primary", async () => {
+      try { await navigator.clipboard.writeText(result.code); toast("Invitation copied."); }
+      catch { field.select(); toast("Copy the selected invitation code."); }
+    }));
+    dialog("Invite to community", [note, label, actions]);
+    field.select();
+  } catch (error) { toast(error.message); }
+}
+
+function manageMember(space, member) {
+  const form = node("form");
+  const desc = node("p", "dialog-description", `@${member.user.handle} · ${member.role}`);
+  form.append(desc);
+  let select;
+  if (space.role === "owner") {
+    const field = node("div", "field-label");
+    const label = node("label", "", "Role");
+    label.htmlFor = "member-role-select";
+    label.className = "standalone-label";
+    select = node("select");
+    select.id = label.htmlFor;
+    for (const role of ["member", "moderator"]) {
+      const option = node("option", "", role[0].toUpperCase() + role.slice(1));
+      option.value = role;
+      select.append(option);
+    }
+    select.value = member.role;
+    field.append(label, select);
+    form.append(field);
+  }
+  const error = node("p", "form-error");
+  error.setAttribute("role", "alert");
+  const actions = node("div", "dialog-buttons");
+  if (select) {
+    const save = node("button", "primary", "Save role");
+    save.type = "submit";
+    actions.append(save);
+  }
+  const route = `/spaces/${space.id}/members/${member.user.id}`;
+  const finish = async () => {
+    $("dialog").close();
+    await refreshHome();
+    if (current) renderDetails(current);
+  };
+  actions.prepend(button("Remove access", "secondary danger", () => {
+    formDialog(`Remove ${member.user.name}?`, [], "Remove access", async () => {
+      await api(route, "DELETE");
+      await finish();
+    }, "They will lose access to this community. Existing invitation codes will also expire.",
+    [button("Cancel", "secondary", () => manageMember(space, member))]);
+  }));
+  form.append(error, actions);
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    if (!select) return;
+    try { await api(route, "PATCH", { role: select.value }); await finish(); }
+    catch (failure) { error.textContent = failure.message; }
+  });
+  dialog("Manage member", [form]);
+}
+
+function showSearch() {
+  const thread = current;
+  if (!thread) return;
+  const form = node("form");
+  const label = node("label", "", "Search this conversation");
+  const query = node("input");
+  query.maxLength = 120;
+  query.required = true;
+  query.type = "search";
+  label.append(query);
+  const submit = node("button", "primary", "Search");
+  submit.type = "submit";
+  const results = node("div", "search-results");
+  results.setAttribute("aria-live", "polite");
+  form.append(label, submit, results);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!query.value.trim()) return;
+    submit.disabled = true;
+    try {
+      const matches = await api(`/rooms/${thread.room.id}/search?q=${encodeURIComponent(query.value.trim())}`);
+      results.replaceChildren();
+      if (!matches.length) results.append(node("p", "dialog-description", "No matching messages."));
+      for (const match of matches) {
+        const element = button("", "search-result", () => {
+          $("dialog").close();
+          if (current !== thread) return;
+          if (!thread.items.has(match.id)) {
+            formDialog("Message", [], "Close", async () => {},
+              `${match.user.name} · ${dateFormat.format(new Date(match.created * 1000))}\n${match.content}`);
+          } else jumpTo(match.id);
+        });
+        element.append(node("strong", "", `${match.user.name} · ${dateFormat.format(new Date(match.created * 1000))}`),
+          node("span", "", match.content.slice(0, 170)));
+        results.append(element);
+      }
+    } catch (error) { results.replaceChildren(node("p", "form-error", error.message)); }
+    finally { submit.disabled = false; }
+  });
+  dialog("Search messages", [form]);
+  query.focus();
+}
+
+function showProfile() {
+  formDialog("Your profile", [{ name: "name", label: "Display name", max: 50, value: home.user.name }],
+    "Save profile", async data => {
+      home.user = await api("/profile", "PATCH", data);
+      renderSidebar();
+      toast("Profile saved.");
+    }, `@${home.user.handle}`, [button("Sign out", "secondary", async () => {
+      try { await api("/logout", "POST", {}); showAuth(); }
+      catch (error) { toast(error.message); }
+    })]);
+}
+
+$("sign-in-tab").addEventListener("click", () => changeAuth("login"));
+$("register-tab").addEventListener("click", () => changeAuth("register"));
+$("auth-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  $("auth-error").textContent = "";
+  $("auth-submit").disabled = true;
+  const mode = authMode;
+  try {
+    await api(`/${mode}`, "POST", Object.fromEntries(new FormData(event.currentTarget)));
+    await launch();
+  } catch (error) { $("auth-error").textContent = error.message; }
+  finally { $("auth-submit").disabled = false; }
+});
+$("home-button").addEventListener("click", showWelcome);
+$("profile-button").addEventListener("click", showProfile);
+$("join-button").addEventListener("click", joinCommunity);
+$("create-button").addEventListener("click", createCommunity);
+$("room-button").addEventListener("click", createRoom);
+$("direct-button").addEventListener("click", directMessage);
+$("nav-toggle").addEventListener("click", () => setSidebar(!$("sidebar").classList.contains("open")));
+$("details-button").addEventListener("click", () => setDetails(!detailsOpen));
+$("close-details").addEventListener("click", () => setDetails(false));
+$("dialog-close").addEventListener("click", () => $("dialog").close());
+$("search-button").addEventListener("click", showSearch);
+$("older-button").addEventListener("click", () => { if (current) olderMessages(current); });
+$("cancel-context").addEventListener("click", clearContext);
+$("timeline").addEventListener("scroll", () => { if (current) scheduleRead(current); });
+$("composer").addEventListener("submit", sendMessage);
+
+for (const [action, listener] of Object.entries({ create: createCommunity, join: joinCommunity, direct: directMessage })) {
+  $("welcome").querySelector(`[data-action="${action}"]`).addEventListener("click", listener);
+}
+$("compose-text").addEventListener("input", () => {
+  if (!current) return;
+  resizeComposer();
+  if (current.context?.type !== "edit") {
+    const previous = drafts.get(current.room.id);
+    drafts.set(current.room.id, { ...previous, content: $("compose-text").value });
+  }
+});
+$("compose-text").addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    $("composer").requestSubmit();
+  }
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && home) {
+    refreshHome().catch(() => {});
+    if (current) { sync(current); scheduleRead(current); }
+  }
+});
+window.addEventListener("online", () => { if (current) sync(current); });
+setInterval(() => { if (home && !document.hidden) refreshHome().catch(() => {}); }, 8000);
+launch();

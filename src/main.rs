@@ -1,0 +1,331 @@
+mod api;
+mod store;
+
+use axum::{
+    Router,
+    body::Body,
+    extract::{DefaultBodyLimit, Request, State},
+    http::{HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use rusqlite::Connection;
+use serde_json::json;
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::{Semaphore, broadcast};
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug)]
+struct Error(StatusCode, &'static str);
+
+impl Error {
+    fn bad(message: &'static str) -> Self {
+        Self(StatusCode::BAD_REQUEST, message)
+    }
+    fn unauthorized() -> Self {
+        Self(StatusCode::UNAUTHORIZED, "Sign in to continue.")
+    }
+    fn forbidden(message: &'static str) -> Self {
+        Self(StatusCode::FORBIDDEN, message)
+    }
+    fn not_found(message: &'static str) -> Self {
+        Self(StatusCode::NOT_FOUND, message)
+    }
+    fn conflict(message: &'static str) -> Self {
+        Self(StatusCode::CONFLICT, message)
+    }
+    fn internal() -> Self {
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cyrus could not complete that request.",
+        )
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        eprintln!("Database operation failed: {error}");
+        Self::internal()
+    }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (self.0, axum::Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Signal {
+    Room(i64),
+    Space(i64),
+    User(i64),
+}
+
+#[derive(Clone)]
+struct App {
+    db: Arc<Mutex<Connection>>,
+    changes: broadcast::Sender<Signal>,
+    origin: Arc<str>,
+    authority: Arc<str>,
+    passwords: Arc<Semaphore>,
+}
+
+impl App {
+    async fn db<T: Send + 'static>(
+        &self,
+        query: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut connection = db.lock().map_err(|_| Error::internal())?;
+            query(&mut connection)
+        })
+        .await
+        .map_err(|_| Error::internal())?
+    }
+
+    fn signal(&self, signal: Signal) {
+        let _ = self.changes.send(signal);
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+async fn browser_boundary(
+    State(app): State<App>,
+    request: Request,
+    next: Next,
+) -> Result<Response> {
+    let headers = request.headers();
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
+    let authority = request
+        .uri()
+        .authority()
+        .map(|value| value.as_str())
+        .or(host);
+    if !authority.is_some_and(|value| value.eq_ignore_ascii_case(&app.authority)) {
+        return Err(Error::forbidden("Open Cyrus using its configured address."));
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        if origin.to_str().ok() != Some(app.origin.as_ref()) {
+            return Err(Error::forbidden("This request came from another site."));
+        }
+    }
+    if matches!(
+        *request.method(),
+        Method::POST | Method::PATCH | Method::PUT
+    ) && !headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(';').next() == Some("application/json"))
+    {
+        return Err(Error::bad("Send this request as JSON."));
+    }
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    ));
+    Ok(response)
+}
+
+fn asset(body: &'static str, content_type: &'static str) -> Response {
+    Response::builder()
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(body))
+        .expect("static asset response")
+}
+
+fn router(app: App) -> Router {
+    Router::new()
+        .route(
+            "/",
+            get(|| async {
+                asset(
+                    include_str!("../web/index.html"),
+                    "text/html; charset=utf-8",
+                )
+            }),
+        )
+        .route(
+            "/app.css",
+            get(|| async { asset(include_str!("../web/app.css"), "text/css; charset=utf-8") }),
+        )
+        .route(
+            "/app.js",
+            get(|| async {
+                asset(
+                    include_str!("../web/app.js"),
+                    "text/javascript; charset=utf-8",
+                )
+            }),
+        )
+        .route(
+            "/cyrus.svg",
+            get(|| async { asset(include_str!("../web/cyrus.svg"), "image/svg+xml") }),
+        )
+        .route(
+            "/health",
+            get(|| async {
+                axum::Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION")}))
+            }),
+        )
+        .nest("/api", api::routes())
+        .layer(DefaultBodyLimit::max(32 * 1024))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            browser_boundary,
+        ))
+        .with_state(app)
+}
+
+struct Settings {
+    bind: SocketAddr,
+    origin: Option<String>,
+    data: PathBuf,
+    open: bool,
+}
+
+impl Settings {
+    fn read() -> std::result::Result<Option<Self>, Box<dyn std::error::Error>> {
+        let data = std::env::var_os("LOCALAPPDATA")
+            .map(|path| PathBuf::from(path).join("Cyrus"))
+            .unwrap_or_else(|| PathBuf::from("data"));
+        let mut settings = Self {
+            bind: "127.0.0.1:8787".parse()?,
+            origin: None,
+            data,
+            open: true,
+        };
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--bind" => {
+                    settings.bind = args
+                        .next()
+                        .ok_or("--bind needs an address and port")?
+                        .parse()?
+                }
+                "--origin" => {
+                    settings.origin = Some(
+                        args.next()
+                            .ok_or("--origin needs an HTTP or HTTPS origin")?,
+                    )
+                }
+                "--data-dir" => {
+                    settings.data = args.next().ok_or("--data-dir needs a path")?.into()
+                }
+                "--no-open" => settings.open = false,
+                "--help" | "-h" => {
+                    println!(
+                        "Cyrus {}\n\nUsage: cyrus [--bind IP:PORT] [--origin URL] [--data-dir PATH] [--no-open]",
+                        env!("CARGO_PKG_VERSION")
+                    );
+                    return Ok(None);
+                }
+                _ => return Err(format!("Unknown option {arg}. Run cyrus --help.").into()),
+            }
+        }
+        if !settings.bind.ip().is_loopback() && settings.origin.is_none() {
+            return Err("Set --origin to the HTTPS address of your reverse proxy when binding a network interface.".into());
+        }
+        Ok(Some(settings))
+    }
+}
+
+fn open_browser(url: &str) {
+    let application = if cfg!(target_os = "windows") {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    if let Err(error) = std::process::Command::new(application).arg(url).spawn() {
+        eprintln!("Open {url} in your browser. The browser launcher reported {error}.");
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(error) = start().await {
+        eprintln!("Cyrus could not start: {error}");
+        std::process::exit(1);
+    }
+}
+
+async fn start() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let Some(settings) = Settings::read()? else {
+        return Ok(());
+    };
+    let listener = tokio::net::TcpListener::bind(settings.bind).await
+        .map_err(|error| format!("Could not listen on {}. If Cyrus is already running, open its existing tab. {error}", settings.bind))?;
+    let origin = settings
+        .origin
+        .unwrap_or(format!("http://{}", listener.local_addr()?));
+    let uri: axum::http::Uri = origin.parse()?;
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || !uri.path_and_query().is_none_or(|part| part.as_str() == "/")
+        || origin.ends_with('/')
+    {
+        return Err(
+            "--origin must be an HTTP or HTTPS origin with no path or trailing slash.".into(),
+        );
+    }
+    let authority: Arc<str> = uri
+        .authority()
+        .ok_or("Missing origin hostname.")?
+        .as_str()
+        .into();
+    if authority.contains('@') {
+        return Err("The origin must contain only a hostname and optional port.".into());
+    }
+    if !settings.bind.ip().is_loopback() && uri.scheme_str() != Some("https") {
+        return Err("A non-loopback listener requires an HTTPS public origin.".into());
+    }
+    std::fs::create_dir_all(&settings.data)?;
+    let db_path = settings.data.join("cyrus.sqlite3");
+    let db = Connection::open(&db_path)?;
+    db.execute_batch(include_str!("schema.sql"))?;
+    let app = App {
+        db: Arc::new(Mutex::new(db)),
+        changes: broadcast::channel(256).0,
+        origin: origin.as_str().into(),
+        authority,
+        passwords: Arc::new(Semaphore::new(4)),
+    };
+    println!(
+        "Cyrus {} is running at {origin}\nData: {}\nKeep this window open while you chat.",
+        env!("CARGO_PKG_VERSION"),
+        db_path.display()
+    );
+    if settings.open && settings.bind.ip().is_loopback() {
+        open_browser(&origin);
+    }
+    axum::serve(listener, router(app)).await?;
+    Ok(())
+}

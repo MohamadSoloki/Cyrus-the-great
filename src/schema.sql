@@ -1,0 +1,75 @@
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    handle TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    password TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS spaces (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS members (
+    space_id INTEGER NOT NULL REFERENCES spaces(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    role TEXT NOT NULL CHECK (role IN ('owner', 'moderator', 'member')),
+    PRIMARY KEY (space_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS invites (
+    code TEXT PRIMARY KEY,
+    space_id INTEGER NOT NULL REFERENCES spaces(id),
+    expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rooms (
+    id INTEGER PRIMARY KEY,
+    space_id INTEGER REFERENCES spaces(id),
+    name TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS space_room_name ON rooms(space_id, name COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS direct (
+    first_user INTEGER NOT NULL REFERENCES users(id),
+    second_user INTEGER NOT NULL REFERENCES users(id),
+    room_id INTEGER UNIQUE NOT NULL REFERENCES rooms(id),
+    PRIMARY KEY (first_user, second_user),
+    CHECK (first_user < second_user)
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY,
+    room_id INTEGER NOT NULL REFERENCES rooms(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    nonce TEXT NOT NULL,
+    content TEXT,
+    reply_to INTEGER REFERENCES messages(id),
+    created INTEGER NOT NULL,
+    edited INTEGER,
+    send_digest TEXT NOT NULL,
+    UNIQUE(room_id, user_id, nonce)
+);
+CREATE INDEX IF NOT EXISTS message_history ON messages(room_id, id DESC);
+CREATE TABLE IF NOT EXISTS reactions (
+    message_id INTEGER NOT NULL REFERENCES messages(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    PRIMARY KEY (message_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS room_events (
+    room_id INTEGER NOT NULL REFERENCES rooms(id),
+    revision INTEGER NOT NULL,
+    message_id INTEGER NOT NULL REFERENCES messages(id),
+    PRIMARY KEY (room_id, revision)
+);
+CREATE TABLE IF NOT EXISTS reads (
+    room_id INTEGER NOT NULL REFERENCES rooms(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    last_message INTEGER NOT NULL,
+    PRIMARY KEY (room_id, user_id)
+);
