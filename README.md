@@ -44,8 +44,8 @@ Use `--bind IP:PORT` to change the listener and `--data-dir PATH` to select the 
 ### Publish a version that Cyrus can install
 
 1. Change the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check`, and commit the source.
-2. On Windows x64, run `pwsh -File scripts/package-windows.ps1`. The output is `dist/Cyrus-X.Y.Z-windows-x64.zip`.
-3. On [GitHub Releases](https://github.com/MohamadSoloki/Cyrus-the-great/releases), create a stable release for the version commit, choose tag `vX.Y.Z`, and attach that exact ZIP as a release asset.
+2. On [GitHub Releases](https://github.com/MohamadSoloki/Cyrus-the-great/releases), create a stable release for the version commit and choose tag `vX.Y.Z`.
+3. GitHub Actions tests the tagged commit and attaches `Cyrus-X.Y.Z-windows-x64.zip` if it is missing. To attach it yourself, run `pwsh -File scripts/package-windows.ps1` on Windows x64 and upload the ZIP from `dist`.
 4. Open an older updater-enabled Windows build and use **Cyrus updates** in the top bar. The updater uses GitHub's SHA-256 digest for the attached asset. GitHub's automatic source archives are separate downloads.
 
 ### Share an instance

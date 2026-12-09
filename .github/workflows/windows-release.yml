@@ -1,0 +1,75 @@
+name: Package Windows release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.event.release.tag_name }}
+
+jobs:
+  package:
+    if: github.event.release.prerelease == false
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Check release tag and package
+        id: release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RELEASE_TAG -notmatch '^v?([0-9]+\.[0-9]+\.[0-9]+)$') {
+            throw 'A stable Cyrus release needs a tag like v0.3.0.'
+          }
+          $version = $Matches[1]
+          $name = "Cyrus-$version-windows-x64.zip"
+          $release = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json assets
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the advertised release.' }
+          $existing = @((($release | ConvertFrom-Json).assets) | Where-Object name -eq $name)
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "asset=$name" >> $env:GITHUB_OUTPUT
+          "missing=$(([string]($existing.Count -eq 0)).ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - name: Check out the release commit
+        if: steps.release.outputs.missing == 'true'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Test and package the Windows build
+        if: steps.release.outputs.missing == 'true'
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $versionLine = Select-String -LiteralPath 'Cargo.toml' -Pattern '^version = "([^"]+)"$'
+          if ($versionLine.Matches[0].Groups[1].Value -ne $env:EXPECTED_VERSION) {
+            throw 'The release tag must match the Cargo.toml version in the tagged commit.'
+          }
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Could not set up stable Rust.' }
+          cargo test --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Cyrus tests failed.' }
+          .\scripts\package-windows.ps1
+
+      - name: Attach the verified Windows package
+        if: steps.release.outputs.missing == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOWS_ASSET: ${{ steps.release.outputs.asset }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = (Get-Item -LiteralPath (Join-Path 'dist' $env:WINDOWS_ASSET)).FullName
+          gh release upload $env:RELEASE_TAG $path --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw 'Could not attach the Windows ZIP.' }
