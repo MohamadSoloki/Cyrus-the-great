@@ -217,11 +217,12 @@ dependencies = [
 
 [[package]]
 name = "cyrus"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "axum",
  "base64 0.22.1",
+ "cc",
  "reqwest",
  "rusqlite",
  "serde",

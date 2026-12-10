@@ -2,10 +2,14 @@ param([switch]$SkipBuild)
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
+$originalSdk = $env:CYRUS_WEBVIEW2_SDK
 Push-Location -LiteralPath $project
 try {
     $hostTarget = rustc -vV | Where-Object { $_ -eq 'host: x86_64-pc-windows-msvc' }
     if (-not $hostTarget) { throw 'Use the x64 Windows MSVC Rust toolchain to package Cyrus.' }
+    if (!$env:CYRUS_WEBVIEW2_SDK) {
+        $env:CYRUS_WEBVIEW2_SDK = & "$PSScriptRoot/get-webview2-sdk.ps1" -Destination (Join-Path $project 'target/webview2')
+    }
     if (-not $SkipBuild) {
         cargo build --release --locked
         if ($LASTEXITCODE -ne 0) { throw 'The Windows build failed.' }
@@ -42,6 +46,11 @@ try {
         }
         $notices.Add('')
         $notices.Add('SQLite is distributed in the public domain. See https://sqlite.org/copyright.html.')
+        foreach ($file in 'LICENSE.txt', 'NOTICE.txt') {
+            $notices.Add('')
+            $notices.Add("Microsoft Edge WebView2 SDK · $file")
+            $notices.Add([IO.File]::ReadAllText((Join-Path $env:CYRUS_WEBVIEW2_SDK $file)))
+        }
         $rustRoot = rustc --print sysroot
         foreach ($file in (Get-ChildItem -LiteralPath $rustRoot -File | Where-Object Name -Match '^LICEN[CS]E')) {
             $notices.Add('')
@@ -60,5 +69,6 @@ try {
         Remove-Item -LiteralPath $stage
     }
 } finally {
+    $env:CYRUS_WEBVIEW2_SDK = $originalSdk
     Pop-Location
 }

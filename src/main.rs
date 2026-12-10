@@ -1,4 +1,8 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod api;
+#[cfg(windows)]
+mod desktop;
 mod profile;
 mod store;
 mod update;
@@ -298,10 +302,9 @@ impl Settings {
     }
 }
 
+#[cfg(not(windows))]
 fn open_browser(url: &str) {
-    let application = if cfg!(target_os = "windows") {
-        "explorer.exe"
-    } else if cfg!(target_os = "macos") {
+    let application = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
@@ -311,32 +314,67 @@ fn open_browser(url: &str) {
     }
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     #[cfg(windows)]
-    if let Some(result) = update::apply_if_requested().await {
-        if let Err(error) = result {
-            eprintln!("Cyrus updater stopped: {}", error.1);
-            std::process::exit(1);
-        }
-        return;
+    let headless = std::env::args_os()
+        .skip(1)
+        .any(|arg| matches!(arg.to_str(), Some("--no-open" | "--help" | "-h")));
+    #[cfg(windows)]
+    if headless {
+        desktop::attach_console();
     }
-    if let Err(error) = start().await {
-        eprintln!("Cyrus could not start: {error}");
+    if let Err(error) = run() {
+        let message = format!("Cyrus could not start: {error}");
+        eprintln!("{message}");
+        #[cfg(windows)]
+        if !headless {
+            desktop::show_error(&message);
+        }
         std::process::exit(1);
     }
 }
 
-async fn start() -> std::result::Result<(), Box<dyn std::error::Error>> {
+fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    #[cfg(windows)]
+    if let Some(result) = runtime.block_on(update::apply_if_requested()) {
+        return result.map_err(|error| error.1.into());
+    }
     let Some(settings) = Settings::read()? else {
         return Ok(());
     };
+    let show_desktop = settings.open && settings.bind.ip().is_loopback();
+    let (listener, app) = runtime.block_on(prepare(&settings))?;
+    #[cfg(windows)]
+    if show_desktop {
+        return desktop::run(&runtime, listener, app, settings.data.join("WebView2"));
+    }
+    #[cfg(not(windows))]
+    if show_desktop {
+        open_browser(&app.origin);
+    }
+    println!(
+        "Cyrus {} is running at {}\nData: {}",
+        env!("CARGO_PKG_VERSION"),
+        app.origin,
+        settings.data.display()
+    );
+    runtime.block_on(serve(listener, app, || {}))?;
+    Ok(())
+}
+
+async fn prepare(
+    settings: &Settings,
+) -> std::result::Result<(tokio::net::TcpListener, App), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(settings.bind).await
-        .map_err(|error| format!("Could not listen on {}. If Cyrus is already running, open its existing tab. {error}", settings.bind))?;
+        .map_err(|error| format!("Could not use {}. If Cyrus is already running, return to its existing window or close it first. {error}", settings.bind))?;
     let update_enabled =
         settings.origin.is_none() && settings.bind.ip().is_loopback() && settings.bind.port() != 0;
     let origin = settings
         .origin
+        .clone()
         .unwrap_or(format!("http://{}", listener.local_addr()?));
     let uri: axum::http::Uri = origin.parse()?;
     if !matches!(uri.scheme_str(), Some("http" | "https"))
@@ -364,7 +402,6 @@ async fn start() -> std::result::Result<(), Box<dyn std::error::Error>> {
     db.execute_batch(include_str!("schema.sql"))?;
     #[cfg(windows)]
     update::clean_previous_staging();
-    let shutdown = Arc::new(Notify::new());
     let app = App {
         db: Arc::new(Mutex::new(db)),
         changes: broadcast::channel(256).0,
@@ -374,21 +411,21 @@ async fn start() -> std::result::Result<(), Box<dyn std::error::Error>> {
         uploads: Arc::new(Semaphore::new(4)),
         updater: Arc::new(update::Updater::new(update_enabled, origin.clone())),
         voice: Arc::new(voice::Hub::from_env()?),
-        shutdown: shutdown.clone(),
+        shutdown: Arc::new(Notify::new()),
     };
-    println!(
-        "Cyrus {} is running at {origin}\nData: {}\nKeep this window open while you chat.",
-        env!("CARGO_PKG_VERSION"),
-        db_path.display()
-    );
-    if settings.open
-        && settings.bind.ip().is_loopback()
-        && std::env::var_os("CYRUS_UPDATE_RESTART").is_none()
-    {
-        open_browser(&origin);
-    }
+    Ok((listener, app))
+}
+
+async fn serve(
+    listener: tokio::net::TcpListener,
+    app: App,
+    on_stop: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    let shutdown = app.shutdown.clone();
     axum::serve(listener, router(app))
-        .with_graceful_shutdown(async move { shutdown.notified().await })
-        .await?;
-    Ok(())
+        .with_graceful_shutdown(async move {
+            shutdown.notified().await;
+            on_stop();
+        })
+        .await
 }

@@ -1,18 +1,18 @@
 # Cyrus
 
-Cyrus is a standalone community messenger. It runs a Rust server and opens its interface in your browser. The release executable includes the web interface and SQLite.
+Cyrus is a standalone community messenger. The Windows application opens its own window and runs the Rust service inside the application. The executable includes the interface and SQLite.
 
 ## Run on Windows
 
 1. Extract the Windows x64 ZIP to a folder.
-2. Double-click `cyrus.exe`. The console displays the address and opens it in your default browser. If a browser tab does not open, visit [127.0.0.1:8787](http://127.0.0.1:8787).
-3. Create an account and a community. Use **Create invitation** in room details to invite another account on the same Cyrus instance. To try it locally, sign in with a second account in a separate browser profile or private window.
+2. Double-click `cyrus.exe` to open the Cyrus window. Windows uses [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download) to display the interface inside the application.
+3. Sign in with an existing account or create one. Use **Create invitation** in room details to invite another account on the same Cyrus instance. To try it locally with a second account, open [127.0.0.1:8787](http://127.0.0.1:8787) in a browser while Cyrus is running.
 
-Keep the console open while using the app. You can close it and start Cyrus again to resume. On Windows, the default database is `%LOCALAPPDATA%\Cyrus\cyrus.sqlite3`. Back up the data directory with Cyrus stopped. The Windows executable is unsigned.
+Closing the Cyrus window stops the local service. On Windows, the default database is `%LOCALAPPDATA%\Cyrus\cyrus.sqlite3`. When upgrading from the browser-based version, close the old console first and sign in once in the new window. Your existing account and chats use the same local database. Back up the data directory with Cyrus stopped. The Windows executable is unsigned.
 
 ### In-app updates
 
-Cyrus 0.3.0 and newer check the official GitHub Releases page when you open the workspace. The download arrow in the top bar turns mint when a newer, verified Windows package is ready. Click it to download, verify, install, and restart Cyrus. The existing browser tab reconnects, and your data stays in the same folder.
+Cyrus 0.3.0 and newer check the official GitHub Releases page when you open the workspace. The download arrow in the top bar turns mint when a newer, verified Windows package is ready. Click it to download, verify, install, and restart Cyrus. Version 0.6.0 and newer open the updated Cyrus window after installation. Your data stays in the same folder.
 
 Install 0.3.0 manually if you are upgrading from 0.2.0 or earlier. Close the older executable before copying in the new one. The in-app installer is available for the local Windows x64 build in a writable folder. Shared server instances use the owner's normal deployment process.
 
@@ -64,7 +64,7 @@ The Rust service authorizes room membership and relays WebRTC signaling. Browser
 
 ## Build from source
 
-Use the stable Rust toolchain. Windows builds require the Microsoft C++ build tools for the bundled SQLite dependency. The browser assets ship with the source and build into the executable.
+Use the stable Rust toolchain. Windows builds require Microsoft C++ Build Tools, the Windows SDK, and the Microsoft WebView2 SDK. The first build fetches the pinned WebView2 SDK from NuGet. Set `CYRUS_WEBVIEW2_SDK` to an extracted SDK directory to build without fetching it. The interface assets build into the executable.
 
 ```sh
 cargo test --locked
@@ -72,7 +72,7 @@ cargo build --release --locked
 cargo run --locked -- --no-open
 ```
 
-Use `--bind IP:PORT` to change the listener and `--data-dir PATH` to select the database directory. Use `--no-open` to skip launching a browser.
+Use `--bind IP:PORT` to change the listener and `--data-dir PATH` to select the database directory. Use `--no-open` to run the service without opening the interface.
 
 ### Build the Android APK
 

@@ -14,9 +14,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0},
-    System::Threading::{
-        CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-    },
+    System::Threading::{CREATE_NO_WINDOW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
 };
 
 const LATEST: &str = "https://api.github.com/repos/MohamadSoloki/Cyrus-the-great/releases/latest";
@@ -440,16 +438,11 @@ fn wait_for_process(pid: u32) -> io::Result<()> {
 }
 
 fn child(plan: &Plan) -> io::Result<Child> {
-    let flags = if plan.launch.args.iter().any(|arg| arg == "--no-open") {
-        CREATE_NO_WINDOW
-    } else {
-        CREATE_NEW_CONSOLE
-    };
     Command::new(&plan.launch.executable)
         .args(&plan.launch.args)
         .current_dir(&plan.launch.directory)
         .env("CYRUS_UPDATE_RESTART", "1")
-        .creation_flags(flags)
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
 }
 

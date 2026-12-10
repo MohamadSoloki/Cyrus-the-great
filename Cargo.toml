@@ -1,6 +1,6 @@
 [package]
 name = "cyrus"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "A self-hosted community messenger"
 
@@ -17,8 +17,11 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "system-proxy"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 zip = { version = "4.6", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+cc = "1.2"
 
 [profile.release]
 lto = "thin"
