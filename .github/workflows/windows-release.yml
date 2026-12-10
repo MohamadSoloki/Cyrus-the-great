@@ -3,22 +3,28 @@ name: Package Windows release
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable version from Cargo.toml, for example v0.6.1
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-release-${{ github.event.release.tag_name }}
+  group: windows-release-${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
   package:
-    if: github.event.release.prerelease == false
+    if: github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
       contents: write
     env:
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
       - name: Check release tag and package
         id: release
@@ -27,17 +33,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $manual = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
+          if ($manual -and $env:GITHUB_REF -ne 'refs/heads/main') {
+            throw 'Run this workflow from the main branch.'
+          }
+          if ($manual -and $env:RELEASE_TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw 'Enter a tag such as v0.6.1.'
+          }
           if ($env:RELEASE_TAG -notmatch '^v?([0-9]+\.[0-9]+\.[0-9]+)$') {
             throw 'A stable Cyrus release needs a tag like v0.3.0.'
           }
           $version = $Matches[1]
           $name = "Cyrus-$version-windows-x64.zip"
-          $release = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json assets
-          if ($LASTEXITCODE -ne 0) { throw 'Could not read the advertised release.' }
-          $existing = @((($release | ConvertFrom-Json).assets) | Where-Object name -eq $name)
+          $missing = $true
+          if (!$manual) {
+            $release = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json assets
+            if ($LASTEXITCODE -ne 0) { throw 'Could not read the advertised release.' }
+            $missing = @((($release | ConvertFrom-Json).assets) | Where-Object name -eq $name).Count -eq 0
+          }
           "version=$version" >> $env:GITHUB_OUTPUT
           "asset=$name" >> $env:GITHUB_OUTPUT
-          "missing=$(([string]($existing.Count -eq 0)).ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "missing=$(([string]$missing).ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - name: Check out the release commit
         if: steps.release.outputs.missing == 'true'
@@ -58,12 +74,13 @@ jobs:
           }
           rustup update stable --no-self-update
           if ($LASTEXITCODE -ne 0) { throw 'Could not set up stable Rust.' }
+          $env:CYRUS_WEBVIEW2_SDK = & .\scripts\get-webview2-sdk.ps1 -Destination (Join-Path $PWD 'target/webview2')
           cargo test --locked
           if ($LASTEXITCODE -ne 0) { throw 'Cyrus tests failed.' }
           .\scripts\package-windows.ps1
 
-      - name: Attach the verified Windows package
-        if: steps.release.outputs.missing == 'true'
+      - name: Attach the verified Windows package to an existing release
+        if: github.event_name == 'release' && steps.release.outputs.missing == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -73,3 +90,29 @@ jobs:
           $path = (Get-Item -LiteralPath (Join-Path 'dist' $env:WINDOWS_ASSET)).FullName
           gh release upload $env:RELEASE_TAG $path --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw 'Could not attach the Windows ZIP.' }
+
+      - name: Publish the tested Windows release
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOWS_ASSET: ${{ steps.release.outputs.asset }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = (Get-Item -LiteralPath (Join-Path 'dist' $env:WINDOWS_ASSET)).FullName
+          $tagRef = "refs/tags/$env:RELEASE_TAG"
+          $tagRows = @(git ls-remote --tags origin $tagRef "$tagRef^{}")
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify the remote tag.' }
+          if ($tagRows.Count) {
+            $resolved = @($tagRows | Where-Object { $_.EndsWith("$tagRef^{}") })
+            if (!$resolved.Count) { $resolved = $tagRows }
+            if (($resolved[0] -split '\s+')[0] -cne $env:GITHUB_SHA) {
+              throw 'This tag already points to a different commit.'
+            }
+          } else {
+            gh api --method POST "repos/$env:GITHUB_REPOSITORY/git/refs" -f "ref=$tagRef" -f "sha=$env:GITHUB_SHA" --silent
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create the release tag.' }
+          }
+          gh release create $env:RELEASE_TAG $path --repo $env:GITHUB_REPOSITORY --verify-tag --title "Cyrus $env:VERSION" --generate-notes --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish the Windows release.' }

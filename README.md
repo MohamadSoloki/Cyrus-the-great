@@ -89,10 +89,12 @@ The script signs and verifies `dist/Cyrus-X.Y.Z-android.apk` using the version i
 
 ### Publish a version that Cyrus can install
 
-1. Change the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check`, and commit the source.
-2. On [GitHub Releases](https://github.com/MohamadSoloki/Cyrus-the-great/releases), create a stable release for the version commit and choose tag `vX.Y.Z`.
-3. GitHub Actions tests the tagged commit and attaches `Cyrus-X.Y.Z-windows-x64.zip` if it is missing. To attach it yourself, run `pwsh -File scripts/package-windows.ps1` on Windows x64 and upload the ZIP from `dist`.
-4. Open an older updater-enabled Windows build and use **Cyrus updates** in the top bar. The updater uses GitHub's SHA-256 digest for the attached asset. GitHub's automatic source archives are separate downloads.
+1. Change the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check`, and push the source to `main`.
+2. In [GitHub Actions](https://github.com/MohamadSoloki/Cyrus-the-great/actions/workflows/windows-release.yml), open **Package Windows release**, choose **Run workflow**, select `main`, and enter the matching tag `vX.Y.Z`.
+3. Actions tests that commit, packages the Windows executable, and publishes it as the latest stable release with `Cyrus-X.Y.Z-windows-x64.zip` attached. The tag must match the version in `Cargo.toml`.
+4. Open an older updater-enabled Windows build and use **Cyrus updates** in the top bar. The updater uses GitHub's SHA-256 digest for the attached asset.
+
+Publishing a stable release directly from [GitHub Releases](https://github.com/MohamadSoloki/Cyrus-the-great/releases) also runs Windows packaging when the ZIP is missing.
 
 ### Share an instance
 
