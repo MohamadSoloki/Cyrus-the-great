@@ -14,21 +14,32 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 constexpr wchar_t window_class[] = L"CyrusDesktopWindow";
-using Ready = void (__stdcall *)(DWORD, void *);
+constexpr UINT_PTR startup_timer = 1;
+constexpr UINT_PTR retry_timer = 2;
+constexpr int retry_button_id = 100;
+using DesktopEvent = void (__stdcall *)(DWORD, BOOL, void *);
 
 struct Session {
     HWND window = nullptr;
+    HWND notice = nullptr;
+    HWND retry_button = nullptr;
     ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2> webview;
     std::wstring origin;
-    Ready ready;
+    DesktopEvent event;
     void *context;
     HRESULT error = S_OK;
+    bool waiting = false;
+    bool retried = false;
+    bool interactive = false;
 
     void resize() const {
-        if (!controller) return;
         RECT area{};
         GetClientRect(window, &area);
-        controller->put_Bounds(area);
+        const int center = (area.bottom - area.top) / 2;
+        if (notice) MoveWindow(notice, 20, center - 48, std::max<int>(0, area.right - 40), 46, TRUE);
+        if (retry_button) MoveWindow(retry_button, (area.right - 112) / 2, center + 10, 112, 32, TRUE);
+        if (controller) controller->put_Bounds(area);
     }
 
     HRESULT fail(HRESULT result) {
@@ -39,6 +50,46 @@ struct Session {
 
     bool is_local(const std::wstring &url) const {
         return url == origin || url.compare(0, origin.size() + 1, origin + L"/") == 0;
+    }
+
+    void show_problem(const wchar_t *message) {
+        KillTimer(window, startup_timer);
+        KillTimer(window, retry_timer);
+        waiting = false;
+        SetWindowTextW(notice, message);
+        ShowWindow(notice, SW_SHOW);
+        ShowWindow(retry_button, SW_SHOW);
+        SetFocus(retry_button);
+    }
+
+    void load() {
+        waiting = true;
+        SetWindowTextW(notice, L"Opening Cyrus…");
+        ShowWindow(notice, SW_SHOW);
+        ShowWindow(retry_button, SW_HIDE);
+        SetTimer(window, startup_timer, 12000, nullptr);
+        if (FAILED(webview->Navigate((origin + L"/").c_str()))) {
+            show_problem(L"Cyrus could not open the conversation window.");
+        }
+    }
+
+    void show_workspace() {
+        if (!waiting) return;
+        KillTimer(window, startup_timer);
+        KillTimer(window, retry_timer);
+        resize();
+        if (FAILED(controller->put_IsVisible(TRUE))) {
+            show_problem(L"Cyrus could not display its conversation window.");
+            return;
+        }
+        waiting = false;
+        ShowWindow(notice, SW_HIDE);
+        ShowWindow(retry_button, SW_HIDE);
+        if (!interactive) {
+            interactive = true;
+            event(GetCurrentThreadId(), TRUE, context);
+        }
+        controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
 };
 
@@ -68,18 +119,34 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             if (session && session->controller) session->controller->NotifyParentWindowPositionChanged();
             return 0;
         case WM_SETFOCUS:
-            if (session && session->controller)
+            if (session && session->controller && session->interactive)
                 session->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             return 0;
         case WM_TIMER:
-            if (session && !session->controller)
-                session->fail(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+            if (!session) return 0;
+            if (wparam == retry_timer) {
+                KillTimer(window, retry_timer);
+                session->load();
+            } else if (wparam == startup_timer) {
+                if (!session->controller) session->fail(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+                else session->show_problem(L"Cyrus is taking too long to open. Try again.");
+            }
             return 0;
+        case WM_COMMAND:
+            if (session && LOWORD(wparam) == retry_button_id && session->webview) {
+                session->retried = false;
+                session->load();
+                return 0;
+            }
+            break;
         case WM_DESTROY:
+            KillTimer(window, startup_timer);
+            KillTimer(window, retry_timer);
             if (session && session->controller) {
                 session->controller->Close();
                 session->controller.Reset();
             }
+            if (session) session->webview.Reset();
             PostQuitMessage(0);
             return 0;
     }
@@ -88,9 +155,11 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 
 HRESULT connect_webview(const std::shared_ptr<Session> &session, ICoreWebView2Controller *controller) {
     session->controller = controller;
-    ComPtr<ICoreWebView2> webview;
-    auto result = controller->get_CoreWebView2(&webview);
+    auto result = controller->put_IsVisible(FALSE);
     if (FAILED(result)) return session->fail(result);
+    result = controller->get_CoreWebView2(&session->webview);
+    if (FAILED(result)) return session->fail(result);
+    auto *webview = session->webview.Get();
     ComPtr<ICoreWebView2Settings> settings;
     if (SUCCEEDED(webview->get_Settings(&settings))) {
         settings->put_IsStatusBarEnabled(FALSE);
@@ -129,17 +198,68 @@ HRESULT connect_webview(const std::shared_ptr<Session> &session, ICoreWebView2Co
         }).Get(), &external_link);
     if (FAILED(result)) return session->fail(result);
 
-    session->resize();
-    result = webview->Navigate(session->origin.c_str());
+    EventRegistrationToken completed{};
+    result = webview->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
+        [weak](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
+            auto state = weak.lock();
+            if (!state || !state->waiting) return S_OK;
+            BOOL success = FALSE;
+            if (SUCCEEDED(args->get_IsSuccess(&success)) && success) return S_OK;
+            if (!state->retried) {
+                state->retried = true;
+                SetTimer(state->window, retry_timer, 350, nullptr);
+            } else {
+                state->show_problem(L"Cyrus could not load its local interface. Try again.");
+            }
+            return S_OK;
+        }).Get(), &completed);
     if (FAILED(result)) return session->fail(result);
-    KillTimer(session->window, 1);
-    session->ready(GetCurrentThreadId(), session->context);
-    ShowWindow(session->window, SW_SHOWNORMAL);
-    UpdateWindow(session->window);
+
+    EventRegistrationToken rendered{};
+    result = webview->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
+        [weak](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
+            auto state = weak.lock();
+            if (!state || !state->waiting) return S_OK;
+            LPWSTR from = nullptr;
+            LPWSTR message = nullptr;
+            if (SUCCEEDED(args->get_Source(&from)) && from && state->is_local(from) &&
+                SUCCEEDED(args->TryGetWebMessageAsString(&message)) && message &&
+                std::wstring(message) == L"cyrus-ready") {
+                state->show_workspace();
+            }
+            CoTaskMemFree(message);
+            CoTaskMemFree(from);
+            return S_OK;
+        }).Get(), &rendered);
+    if (FAILED(result)) return session->fail(result);
+
+    EventRegistrationToken process_failed{};
+    result = webview->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>(
+        [weak](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *args) -> HRESULT {
+            auto state = weak.lock();
+            if (!state) return S_OK;
+            COREWEBVIEW2_PROCESS_FAILED_KIND kind{};
+            if (SUCCEEDED(args->get_ProcessFailedKind(&kind))) {
+                if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
+                    return state->fail(HRESULT_FROM_WIN32(ERROR_PROCESS_ABORTED));
+                }
+                if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ||
+                    kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
+                    state->controller->put_IsVisible(FALSE);
+                    state->show_problem(L"Cyrus lost its connection to the display engine. Try again.");
+                }
+            }
+            return S_OK;
+        }).Get(), &process_failed);
+    if (FAILED(result)) return session->fail(result);
+
+    session->resize();
+    session->event(GetCurrentThreadId(), FALSE, session->context);
+    session->load();
     return S_OK;
 }
 
-HRESULT open_window(const wchar_t *origin, const wchar_t *profile, Ready ready, void *context) {
+HRESULT open_window(const wchar_t *origin, const wchar_t *profile, DesktopEvent event, void *context) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto instance = GetModuleHandleW(nullptr);
     WNDCLASSEXW type{};
@@ -154,7 +274,7 @@ HRESULT open_window(const wchar_t *origin, const wchar_t *profile, Ready ready, 
 
     auto session = std::make_shared<Session>();
     session->origin = origin;
-    session->ready = ready;
+    session->event = event;
     session->context = context;
     RECT work_area{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0);
@@ -164,7 +284,21 @@ HRESULT open_window(const wchar_t *origin, const wchar_t *profile, Ready ready, 
     session->window = CreateWindowExW(0, window_class, L"Cyrus", WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr, instance, session.get());
     if (!session->window) return HRESULT_FROM_WIN32(GetLastError());
-    SetTimer(session->window, 1, 15000, nullptr);
+    session->notice = CreateWindowExW(0, L"STATIC", L"Opening Cyrus…", WS_CHILD | WS_VISIBLE | SS_CENTER,
+        0, 0, 0, 0, session->window, nullptr, instance, nullptr);
+    session->retry_button = CreateWindowExW(0, L"BUTTON", L"Try again", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+        0, 0, 0, 0, session->window, reinterpret_cast<HMENU>(retry_button_id), instance, nullptr);
+    if (!session->notice || !session->retry_button) {
+        const auto error = HRESULT_FROM_WIN32(GetLastError());
+        DestroyWindow(session->window);
+        return error;
+    }
+    const auto font = reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT));
+    SendMessageW(session->notice, WM_SETFONT, font, TRUE);
+    SendMessageW(session->retry_button, WM_SETFONT, font, TRUE);
+    SetTimer(session->window, startup_timer, 15000, nullptr);
+    ShowWindow(session->window, SW_SHOWNORMAL);
+    UpdateWindow(session->window);
 
     std::weak_ptr<Session> weak = session;
     auto result = CreateCoreWebView2EnvironmentWithOptions(nullptr, profile, nullptr,
@@ -199,10 +333,10 @@ HRESULT open_window(const wchar_t *origin, const wchar_t *profile, Ready ready, 
 }
 }
 
-extern "C" HRESULT cyrus_desktop(const wchar_t *origin, const wchar_t *profile, Ready ready, void *context) {
+extern "C" HRESULT cyrus_desktop(const wchar_t *origin, const wchar_t *profile, DesktopEvent event, void *context) {
     const auto result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(result)) return result;
-    const auto outcome = open_window(origin, profile, ready, context);
+    const auto outcome = open_window(origin, profile, event, context);
     CoUninitialize();
     return outcome;
 }

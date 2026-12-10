@@ -181,6 +181,7 @@ function showAuth() {
   $("auth").hidden = false;
   $("auth-form").reset();
   changeAuth("login");
+  window.chrome?.webview?.postMessage("cyrus-ready");
 }
 
 function showWorkspace() {
@@ -190,6 +191,7 @@ function showWorkspace() {
   $("instance-label").textContent = location.hostname === "127.0.0.1" ? "Local instance" : location.hostname;
   renderSidebar();
   refreshUpdate();
+  window.chrome?.webview?.postMessage("cyrus-ready");
 }
 
 async function launch() {

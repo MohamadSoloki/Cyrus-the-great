@@ -17,6 +17,7 @@ fn main() {
     cc::Build::new()
         .cpp(true)
         .std("c++17")
+        .flag_if_supported("/utf-8")
         .include(sdk.join("build/native/include"))
         .file("desktop/windows.cpp")
         .compile("cyrus_window");
@@ -27,6 +28,7 @@ fn main() {
     for lib in [
         "WebView2LoaderStatic",
         "advapi32",
+        "gdi32",
         "ole32",
         "oleaut32",
         "user32",

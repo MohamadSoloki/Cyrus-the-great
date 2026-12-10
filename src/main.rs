@@ -22,7 +22,10 @@ use serde_json::json;
 use std::{
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Notify, Semaphore, broadcast};
@@ -87,6 +90,7 @@ struct App {
     updater: Arc<update::Updater>,
     voice: Arc<voice::Hub>,
     shutdown: Arc<Notify>,
+    ready: Arc<AtomicBool>,
 }
 
 impl App {
@@ -233,12 +237,7 @@ fn router(app: App) -> Router {
             "/cyrus.svg",
             get(|| async { asset(include_str!("../web/cyrus.svg"), "image/svg+xml") }),
         )
-        .route(
-            "/health",
-            get(|| async {
-                axum::Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION")}))
-            }),
-        )
+        .route("/health", get(health))
         .nest("/api", api::routes())
         .layer(DefaultBodyLimit::max(32 * 1024))
         .layer(middleware::from_fn_with_state(
@@ -246,6 +245,18 @@ fn router(app: App) -> Router {
             browser_boundary,
         ))
         .with_state(app)
+}
+
+async fn health(State(app): State<App>) -> impl IntoResponse {
+    let (status, state) = if app.ready.load(Ordering::Acquire) {
+        (StatusCode::OK, "ok")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "starting")
+    };
+    (
+        status,
+        axum::Json(json!({"status":state,"version":env!("CARGO_PKG_VERSION")})),
+    )
 }
 
 struct Settings {
@@ -346,7 +357,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     let show_desktop = settings.open && settings.bind.ip().is_loopback();
-    let (listener, app) = runtime.block_on(prepare(&settings))?;
+    let (listener, app) = runtime.block_on(prepare(&settings, cfg!(windows) && show_desktop))?;
     #[cfg(windows)]
     if show_desktop {
         return desktop::run(&runtime, listener, app, settings.data.join("WebView2"));
@@ -367,6 +378,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
 async fn prepare(
     settings: &Settings,
+    wait_for_window: bool,
 ) -> std::result::Result<(tokio::net::TcpListener, App), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(settings.bind).await
         .map_err(|error| format!("Could not use {}. If Cyrus is already running, return to its existing window or close it first. {error}", settings.bind))?;
@@ -412,6 +424,7 @@ async fn prepare(
         updater: Arc::new(update::Updater::new(update_enabled, origin.clone())),
         voice: Arc::new(voice::Hub::from_env()?),
         shutdown: Arc::new(Notify::new()),
+        ready: Arc::new(AtomicBool::new(!wait_for_window)),
     };
     Ok((listener, app))
 }

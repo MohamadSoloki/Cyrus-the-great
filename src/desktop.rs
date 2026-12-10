@@ -3,6 +3,10 @@ use std::{
     ffi::{OsStr, c_void},
     os::windows::ffi::OsStrExt,
     path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{net::TcpListener, runtime::Runtime, task::JoinHandle};
@@ -15,7 +19,7 @@ unsafe extern "C" {
     fn cyrus_desktop(
         origin: *const u16,
         profile: *const u16,
-        ready: extern "system" fn(u32, *mut c_void),
+        event: extern "system" fn(u32, i32, *mut c_void),
         context: *mut c_void,
     ) -> i32;
 }
@@ -24,11 +28,16 @@ struct WindowServer<'a> {
     runtime: &'a Runtime,
     pending: Option<(TcpListener, App)>,
     running: Option<JoinHandle<std::io::Result<()>>>,
+    ready: Arc<AtomicBool>,
 }
 
-extern "system" fn start_server(thread: u32, context: *mut c_void) {
+extern "system" fn desktop_event(thread: u32, interactive: i32, context: *mut c_void) {
     // The native event loop calls this synchronously on the thread that owns the context.
     let server = unsafe { &mut *context.cast::<WindowServer<'_>>() };
+    if interactive != 0 {
+        server.ready.store(true, Ordering::Release);
+        return;
+    }
     if let Some((listener, app)) = server.pending.take() {
         server.running = Some(server.runtime.spawn(async move {
             let result = serve(listener, app, move || close_window(thread)).await;
@@ -53,6 +62,7 @@ pub fn run(
     let shutdown = app.shutdown.clone();
     let mut server = WindowServer {
         runtime,
+        ready: app.ready.clone(),
         pending: Some((listener, app)),
         running: None,
     };
@@ -60,7 +70,7 @@ pub fn run(
         cyrus_desktop(
             origin.as_ptr(),
             profile.as_ptr(),
-            start_server,
+            desktop_event,
             std::ptr::from_mut(&mut server).cast(),
         )
     };
