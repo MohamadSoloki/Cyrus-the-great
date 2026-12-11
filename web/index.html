@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-tone="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="dark light">
   <title>Cyrus</title>
   <link rel="icon" href="/cyrus.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
@@ -32,48 +32,53 @@
         </form>
       </section>
     </div>
-    <div class="auth-art" aria-hidden="true">
-      <div class="auth-grid"></div>
-      <div class="auth-orbit orbit-outer"></div><div class="auth-orbit orbit-inner"></div>
-      <div class="auth-symbol"><img src="/cyrus.svg" alt="" width="124" height="124"></div>
-      <i class="art-point point-one"></i><i class="art-point point-two"></i><i class="art-point point-three"></i>
-    </div>
   </main>
 
   <div id="workspace" class="workspace" hidden>
-    <header class="topbar">
-      <button id="nav-toggle" class="icon-button mobile-nav" type="button" aria-label="Show conversations" aria-controls="sidebar" aria-expanded="false" data-icon="menu"></button>
-      <button class="brand brand-button" id="home-button" type="button"><img src="/cyrus.svg" alt="" width="34" height="34"><span>Cyrus</span></button>
-      <div class="top-tools">
-        <button id="switch-button" class="tool-button quick-switch" type="button" aria-label="Find a conversation" title="Find a conversation"><span data-icon="search"></span><span class="tool-label">Jump to</span><kbd>Ctrl K</kbd></button>
-        <button id="update-button" class="icon-button update-button" type="button" aria-label="Cyrus updates" title="Cyrus updates" data-icon="update" hidden></button>
-        <div id="connection-wrap" class="connection"><span class="status-dot"></span><span id="connection">Ready</span></div>
-        <button id="profile-button" class="profile-button" type="button" aria-label="Your profile"><span class="avatar mini" id="profile-avatar"></span><span id="profile-name"></span><span data-icon="chevron"></span></button>
-      </div>
-    </header>
-
+    <button id="nav-toggle" class="icon-button mobile-nav" type="button" aria-label="Show conversations" aria-controls="sidebar" aria-expanded="false" data-icon="menu"></button>
     <div class="app-layout">
       <aside class="sidebar" id="sidebar" aria-label="Conversations">
-        <div class="sidebar-head"><h2>Conversations</h2><button class="icon-button" id="join-button" aria-label="Join a community" title="Join a community" data-icon="enter"></button></div>
-        <div class="sidebar-scroll">
-          <section aria-labelledby="community-heading">
-            <div class="nav-heading"><h3 id="community-heading">Communities</h3><button class="small-icon" id="create-button" aria-label="Create community" title="Create community" data-icon="plus"></button></div>
-            <div class="nav-list" id="space-list"></div>
-          </section>
-          <section id="room-section" aria-labelledby="rooms-heading" hidden>
-            <div class="nav-heading"><h3 id="rooms-heading">Rooms</h3><button class="small-icon" id="room-button" aria-label="Create room" title="Create room" data-icon="plus"></button></div>
-            <div class="nav-list" id="room-list"></div>
-          </section>
-          <section aria-labelledby="direct-heading">
-            <div class="nav-heading"><h3 id="direct-heading">Direct messages</h3><button class="small-icon" id="direct-button" aria-label="New direct message" title="New direct message" data-icon="plus"></button></div>
-            <div class="nav-list" id="direct-list"></div>
-          </section>
+        <nav class="rail" aria-label="Communities">
+          <button class="rail-button rail-home" id="home-button" type="button" aria-label="Direct messages" title="Direct messages"><img src="/cyrus.svg" alt="" width="48" height="48"></button>
+          <span class="rail-separator" aria-hidden="true"></span>
+          <div class="nav-list" id="space-list"></div>
+          <button class="rail-button rail-action" id="create-button" type="button" aria-label="Create community" title="Create community" data-icon="plus"></button>
+          <button class="rail-button rail-action" id="join-button" type="button" aria-label="Join a community" title="Join a community" data-icon="enter"></button>
+          <button class="rail-button rail-action update-button" id="update-button" type="button" aria-label="Cyrus updates" title="Cyrus updates" data-icon="update" hidden></button>
+        </nav>
+        <div class="channels">
+          <div class="sidebar-head">
+            <h2 id="sidebar-title">Direct messages</h2>
+          </div>
+          <button id="switch-button" class="quick-switch" type="button" title="Find a conversation (Ctrl K)">Find or start a conversation</button>
+          <div class="sidebar-scroll">
+            <section id="room-section" aria-labelledby="rooms-heading" hidden>
+              <div class="nav-heading"><h3 id="rooms-heading">Text channels</h3><button class="small-icon" id="room-button" aria-label="Create room" title="Create room" data-icon="plus"></button></div>
+              <div class="nav-list" id="room-list"></div>
+            </section>
+            <section id="voice-section" aria-labelledby="voice-heading" hidden>
+              <div class="nav-heading"><h3 id="voice-heading">Voice channels</h3></div>
+              <div class="nav-list" id="voice-list"></div>
+            </section>
+            <section id="direct-section" aria-labelledby="direct-heading">
+              <div class="nav-heading"><h3 id="direct-heading">Direct messages</h3><button class="small-icon" id="direct-button" aria-label="New direct message" title="New direct message" data-icon="plus"></button></div>
+              <div class="nav-list" id="direct-list"></div>
+            </section>
+          </div>
         </div>
-        <div class="voice-dock" id="voice-dock" hidden>
-          <button type="button" class="voice-return" id="voice-return"><span data-icon="speaker"></span><span id="voice-dock-label"></span></button>
-          <button type="button" class="icon-button danger" id="voice-dock-leave" aria-label="Disconnect voice" title="Disconnect voice" data-icon="phone_off"></button>
+        <div class="sidebar-bottom">
+          <div class="voice-dock" id="voice-dock" hidden>
+            <button type="button" class="voice-return" id="voice-return"><span data-icon="speaker"></span><span id="voice-dock-label"></span></button>
+            <button type="button" class="icon-button danger" id="voice-dock-leave" aria-label="Disconnect voice" title="Disconnect voice" data-icon="phone_off"></button>
+          </div>
+          <footer class="user-panel">
+            <button id="profile-button" class="profile-button" type="button" aria-label="Your profile">
+              <span class="avatar mini" id="profile-avatar"></span>
+              <span class="profile-meta"><span id="profile-name"></span><span id="connection-wrap" class="connection"><span class="status-dot"></span><span id="connection">Ready</span></span></span>
+            </button>
+            <button id="settings-button" type="button" class="icon-button" aria-label="User settings" title="User settings" data-icon="settings"></button>
+          </footer>
         </div>
-        <footer class="sidebar-footer"><span data-icon="server"></span><span id="instance-label"></span><button id="settings-button" type="button" class="icon-button" aria-label="User settings" title="User settings" data-icon="settings"></button></footer>
       </aside>
 
       <main class="conversation" id="main">
@@ -153,7 +158,7 @@
                 <button id="attach-button" class="icon-button" type="button" aria-label="Attach a file" title="Attach a file" data-icon="clip"></button>
                 <button id="format-toggle" class="icon-button" type="button" aria-label="Show formatting" aria-controls="formatting" aria-expanded="false" title="Formatting" data-icon="type"></button>
                 <label class="sr-only" for="compose-text">Message</label>
-                <textarea id="compose-text" name="message" rows="1" maxlength="4000" placeholder="Write a message…"></textarea>
+                <textarea id="compose-text" name="message" dir="auto" rows="1" maxlength="4000" placeholder="Write a message…"></textarea>
                 <button class="primary send-button" type="submit" id="send-button"><span id="send-label">Send</span><span data-icon="send"></span></button>
               </div>
             </form>

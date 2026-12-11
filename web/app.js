@@ -188,7 +188,6 @@ function showWorkspace() {
   $("auth").hidden = true;
   $("auth-form").reset();
   $("workspace").hidden = false;
-  $("instance-label").textContent = location.hostname === "127.0.0.1" ? "Local instance" : location.hostname;
   renderSidebar();
   refreshUpdate();
   window.chrome?.webview?.postMessage("cyrus-ready");
@@ -247,19 +246,31 @@ function renderSidebar() {
   if (!home) return;
   const space = currentSpace();
   const rooms = home.rooms.filter(room => room.space_id === selectedSpace);
+  const textRooms = rooms.filter(room => !room.voice);
+  const voiceRooms = rooms.filter(room => room.voice);
   const directs = home.rooms.filter(room => room.space_id === null);
   const active = current?.room.id;
   $("profile-name").textContent = home.user.name;
   setAvatar($("profile-avatar"), home.user.name, home.user.id, home.user.avatar);
-  list("space-list", home.spaces, JSON.stringify([home.spaces, selectedSpace]), item =>
-    navButton(item.name, item.id === selectedSpace, avatar(item.name, item.id, "nav-icon"), () => openSpace(item.id)),
-  "No communities yet.");
+  const unreadSpaces = new Set(home.rooms.filter(room => room.unread && !room.voice).map(room => room.space_id));
+  list("space-list", home.spaces, JSON.stringify([home.spaces, selectedSpace, [...unreadSpaces]]), item => {
+    const el = navButton(item.name, item.id === selectedSpace, avatar(item.name, item.id, "nav-icon"), () => openSpace(item.id), unreadSpaces.has(item.id));
+    el.title = item.name;
+    return el;
+  }, "");
+  $("home-button").classList.toggle("active", !space);
+  $("home-button").classList.toggle("has-unread", unreadSpaces.has(null));
+  $("sidebar-title").textContent = space ? space.name : "Direct messages";
+  $("switch-button").hidden = Boolean(space);
+  $("direct-section").hidden = Boolean(space);
   $("room-section").hidden = !space;
+  $("voice-section").hidden = !voiceRooms.length;
   $("room-button").hidden = !canManage(space);
+  const roomButton = item =>
+    navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice);
   if (space) {
-    list("room-list", rooms, JSON.stringify([rooms, active]), item =>
-      navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice),
-    "No rooms yet.");
+    list("room-list", textRooms, JSON.stringify([textRooms, active]), roomButton, "No rooms yet.");
+    list("voice-list", voiceRooms, JSON.stringify([voiceRooms, active]), roomButton, "");
   }
   list("direct-list", directs, JSON.stringify([directs, active]), item =>
     navButton(item.name, item.id === active, avatar(item.name, item.peer_id || item.id, "nav-icon", item.peer_avatar), () => openRoom(item.id), item.unread),
@@ -829,7 +840,7 @@ async function renderDetails(thread) {
       }
       roster.append(row);
     }
-    $("details-content").append(roster);
+    $("details-content").prepend(roster);
   } catch (error) {
     if (block.isConnected) block.append(node("p", "form-error", error.message));
   }

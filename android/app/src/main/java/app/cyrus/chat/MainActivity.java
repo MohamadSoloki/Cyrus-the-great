@@ -61,11 +61,11 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    private static final int PAPER = Color.rgb(16, 23, 22);
-    private static final int SURFACE = Color.rgb(27, 38, 35);
-    private static final int TEXT = Color.rgb(231, 244, 239);
-    private static final int MUTED = Color.rgb(166, 189, 180);
-    private static final int MINT = Color.rgb(165, 239, 206);
+    private static final int PAPER = Color.rgb(29, 30, 34);
+    private static final int SURFACE = Color.rgb(42, 44, 49);
+    private static final int TEXT = Color.rgb(220, 222, 225);
+    private static final int MUTED = Color.rgb(182, 186, 193);
+    private static final int MINT = Color.rgb(170, 180, 255);
     private static final int ERROR = Color.rgb(255, 169, 155);
     private static final int MEDIA_PERMISSIONS = 1;
     private static final int PICK_IMAGE = 2;
@@ -146,7 +146,7 @@ public final class MainActivity extends Activity {
         address.setMinHeight(dp(52));
         address.setPadding(dp(14), dp(10), dp(14), dp(10));
         GradientDrawable addressBackground = rounded(SURFACE, 12);
-        addressBackground.setStroke(dp(1), Color.rgb(86, 116, 105));
+        addressBackground.setStroke(dp(1), Color.rgb(84, 86, 94));
         address.setBackground(addressBackground);
         add(form, address, 6);
 

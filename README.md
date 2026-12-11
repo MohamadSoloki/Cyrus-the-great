@@ -12,7 +12,7 @@ Closing the Cyrus window stops the local service. On Windows, the default databa
 
 ### In-app updates
 
-Cyrus 0.3.0 and newer check the official GitHub Releases page when you open the workspace. The download arrow in the top bar turns mint when a newer, verified Windows package is ready. Click it to download, verify, install, and restart Cyrus. Version 0.6.0 and newer open the updated Cyrus window after installation. Your data stays in the same folder.
+Cyrus 0.3.0 and newer check the official GitHub Releases page when you open the workspace. The download arrow at the bottom of the community rail appears highlighted when a newer, verified Windows package is ready. Click it to download, verify, install, and restart Cyrus. Version 0.6.0 and newer open the updated Cyrus window after installation. Your data stays in the same folder.
 
 Install 0.3.0 manually if you are upgrading from 0.2.0 or earlier. Close the older executable before copying in the new one. The in-app installer is available for the local Windows x64 build in a writable folder. Shared server instances use the owner's normal deployment process.
 
@@ -41,7 +41,7 @@ Export is available to community owners. Use the paperclip to send an image or f
 
 ### Themes
 
-Open **User settings → Appearance** to select Light, Ash, Dark, Onyx, Midnight, or System. Enable **Dark sidebar** to keep conversations light with a darker room list. Browse the light and dark color palettes or build a custom theme with up to five colors. The theme applies immediately after selection and is saved on the current device.
+Open **User settings → Appearance** to select Dark (default), Light, Ash, Onyx, Midnight, or System. Enable **Dark sidebar** to keep conversations light with a darker room list. Browse the light and dark color palettes or build a custom theme with up to five colors. The theme applies immediately after selection and is saved on the current device.
 
 The palette catalog uses original Cyrus colors and names. REA inspection of Discord's public web bundle `web.3d274ae2dd08b124.js` found 24 built-in gradient definitions. Cyrus includes a palette for each, plus Ocean Drive for the documented seasonal pink and blue style. The official overview advertises 28 additional themes without naming them all. [Discord appearance guide](https://support.discord.com/hc/en-us/articles/207260127-How-to-Change-Discord-Color-Themes-and-Customize-Appearance-Settings) · [Discord theme overview](https://discord.com/blog/bring-your-vibe-to-discord-with-new-themes-in-nitro) · [Seasonal theme announcement](https://discord.com/blog/vice-city-theme-available-in-discord)
 
@@ -92,7 +92,7 @@ The script signs and verifies `dist/Cyrus-X.Y.Z-android.apk` using the version i
 1. Change the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check`, and push the source to `main`.
 2. In [GitHub Actions](https://github.com/MohamadSoloki/Cyrus-the-great/actions/workflows/windows-release.yml), open **Package Windows release**, choose **Run workflow**, select `main`, and enter the matching tag `vX.Y.Z`.
 3. Actions tests that commit, packages the Windows executable, and publishes it as the latest stable release with `Cyrus-X.Y.Z-windows-x64.zip` attached. The tag must match the version in `Cargo.toml`.
-4. Open an older updater-enabled Windows build and use **Cyrus updates** in the top bar. The updater uses GitHub's SHA-256 digest for the attached asset.
+4. Open an older updater-enabled Windows build and use **Cyrus updates** at the bottom of the community rail. The updater uses GitHub's SHA-256 digest for the attached asset.
 
 Publishing a stable release directly from [GitHub Releases](https://github.com/MohamadSoloki/Cyrus-the-great/releases) also runs Windows packaging when the ZIP is missing.
 

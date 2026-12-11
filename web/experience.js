@@ -3,8 +3,8 @@
 const appearanceKey = "cyrus.appearance.v2";
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
 const defaultThemes = [
-  ["system", "System"], ["light", "Light"], ["ash", "Ash"],
-  ["dark", "Dark"], ["onyx", "Onyx"], ["midnight", "Midnight"],
+  ["dark", "Dark"], ["light", "Light"], ["system", "System"],
+  ["ash", "Ash"], ["onyx", "Onyx"], ["midnight", "Midnight"],
 ];
 const lightThemes = [
   ["orchard-mist", "Orchard Mist", "#52a889", "#a9c376", "#d4df99"],
@@ -49,7 +49,7 @@ function validCustomTheme(value) {
 }
 
 function readAppearance() {
-  const defaults = { theme: "system", density: "cozy", size: "medium", darkSidebar: false, custom: initialCustomTheme };
+  const defaults = { theme: "dark", density: "cozy", size: "medium", darkSidebar: false, custom: initialCustomTheme };
   try {
     const saved = JSON.parse(localStorage.getItem(appearanceKey));
     const hasCustom = validCustomTheme(saved?.custom);
