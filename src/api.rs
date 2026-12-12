@@ -273,14 +273,15 @@ async fn logout(State(app): State<App>, auth: Auth) -> Result<Response> {
 }
 
 async fn home(State(app): State<App>, auth: Auth) -> Result<Json<Value>> {
-    auth.run(&app, |db, user| {
-        Ok(Json(json!({
-            "spaces": store::spaces(db, user.id)?,
-            "rooms": store::rooms(db, user.id)?,
-            "user": user,
-        })))
-    })
-    .await
+    let (spaces, mut rooms, user) = auth
+        .run(&app, |db, user| {
+            Ok((store::spaces(db, user.id)?, store::rooms(db, user.id)?, user))
+        })
+        .await?;
+    for room in rooms.iter_mut().filter(|room| room.voice) {
+        room.voice_users = app.voice.members(room.id);
+    }
+    Ok(Json(json!({"spaces": spaces, "rooms": rooms, "user": user})))
 }
 
 #[derive(Deserialize)]

@@ -266,8 +266,19 @@ function renderSidebar() {
   $("room-section").hidden = !space;
   $("voice-section").hidden = !voiceRooms.length;
   $("room-button").hidden = !canManage(space);
-  const roomButton = item =>
-    navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice);
+  const roomButton = item => {
+    const row = navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice);
+    if (!item.voice_users?.length) return row;
+    const group = node("div", "voice-channel");
+    const members = node("ul", "voice-members");
+    for (const person of item.voice_users) {
+      const entry = node("li");
+      entry.append(avatar(person.name, person.id, "mini", person.avatar), node("span", "", person.name));
+      members.append(entry);
+    }
+    group.append(row, members);
+    return group;
+  };
   if (space) {
     list("room-list", textRooms, JSON.stringify([textRooms, active]), roomButton, "No rooms yet.");
     list("voice-list", voiceRooms, JSON.stringify([voiceRooms, active]), roomButton, "");

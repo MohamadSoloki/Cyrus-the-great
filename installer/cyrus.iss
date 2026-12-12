@@ -15,7 +15,7 @@ DefaultDirName={localappdata}\Programs\Cyrus
 DefaultGroupName=Cyrus
 UninstallDisplayIcon={app}\cyrus.ico
 UninstallDisplayName=Cyrus
-SetupIconFile=cyrus.ico
+SetupIconFile=..\desktop\cyrus.ico
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -32,7 +32,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: checkedonc
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "cyrus.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\desktop\cyrus.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Cyrus"; Filename: "{app}\cyrus.exe"; IconFilename: "{app}\cyrus.ico"

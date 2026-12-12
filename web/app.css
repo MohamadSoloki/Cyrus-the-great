@@ -578,3 +578,21 @@ dialog::backdrop { background: var(--overlay); }
   .voice-tiles[data-peers="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .voice-tiles[data-peers="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
+
+/* Voice: speaking indicator, tile tools, channel members, settings */
+.voice-tile { transition: box-shadow .12s; }
+.voice-tile.speaking { box-shadow: 0 0 0 2px var(--indicator); }
+.voice-tile.speaking .voice-avatar { box-shadow: 0 0 0 3px var(--paper), 0 0 0 5px var(--indicator); }
+.voice-tile-tools { display: flex; align-items: center; gap: 8px; padding: 0 8px 7px; color: var(--muted); }
+.voice-tile-tools svg { width: 15px; height: 15px; }
+.voice-volume { flex: 1; min-width: 40px; width: auto; padding: 0; border: 0; background: transparent; accent-color: var(--green); cursor: pointer; }
+.voice-view-quality { width: auto; min-height: 30px; margin-left: auto; padding: 3px 6px; font-size: 12px; }
+.voice-channel { display: grid; gap: 2px; }
+.voice-members { list-style: none; margin: 0; padding: 0 0 4px 34px; display: grid; gap: 2px; }
+.voice-members li { display: flex; align-items: center; gap: 8px; min-height: 26px; color: var(--quiet); font-size: 14px; min-width: 0; }
+.voice-members li span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-members .avatar { width: 20px; height: 20px; font-size: 9px; }
+.voice-settings { display: grid; gap: 4px; }
+.ptt-setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px 0 12px; }
+.ptt-toggle { display: flex; align-items: center; gap: 8px; margin: 0; }
+.ptt-toggle input { width: auto; accent-color: var(--green); }

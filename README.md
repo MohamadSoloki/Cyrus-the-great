@@ -9,7 +9,7 @@ Cyrus is a standalone community messenger. The Windows application opens its own
 3. Cyrus opens its window. Windows uses [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download) to display the interface inside the application.
 4. Sign in with an existing account or create one. Use **Create invitation** in room details to invite another account on the same Cyrus instance. To try it locally with a second account, open [127.0.0.1:8787](http://127.0.0.1:8787) in a browser while Cyrus is running.
 
-Closing the Cyrus window stops the local service. On Windows, the default database is `%LOCALAPPDATA%\Cyrus\cyrus.sqlite3`. When upgrading from the browser-based version, close the old console first and sign in once in the new window. Your existing account and chats use the same local database. Back up the data directory with Cyrus stopped. The Windows executable is unsigned.
+Closing the Cyrus window hides it in the tray; **Quit Cyrus** in the tray menu stops the local service. On Windows, the default database is `%LOCALAPPDATA%\Cyrus\cyrus.sqlite3`. When upgrading from the browser-based version, close the old console first and sign in once in the new window. Your existing account and chats use the same local database. Back up the data directory with Cyrus stopped. The Windows executable is unsigned.
 
 ### In-app updates
 
@@ -37,6 +37,8 @@ The APK is a client for a [shared Cyrus instance](#share-an-instance). The phone
 - Format chat with the composer toolbar or type Markdown directly. Cyrus supports emphasis, inline and fenced code, quotes, lists, and spoilers.
 
 - Create a **Voice** room to talk, turn on your camera, or share your screen and its audio. Audio sharing depends on the source and browser.
+- In a voice room, a ring shows who is speaking, and the channel list shows who is in each voice room. Drag the slider on someone's tile to change how loud they are for you; Cyrus remembers it. Open **Voice settings** to choose a microphone and speaker or set a push-to-talk key (it works while the Cyrus window is focused). Viewers can lower a stream's quality from its tile, which also lowers what the sharer uploads for that viewer.
+- On Windows, closing the Cyrus window keeps it running in the tray so a voice call continues. Use the tray icon to open Cyrus again or choose **Quit Cyrus**.
 
 Export is available to community owners. Use the paperclip to send an image or file up to 16 MiB per message. Open **Shared files** in the conversation details to find older attachments. New messages are saved to the device's send queue until Cyrus confirms them, and direct conversations show when the other person has read a message. If a browser cannot load Cyrus while disconnected, reopen it once the server is reachable to resume the queue.
 

@@ -6,6 +6,7 @@
 #include <wrl.h>
 #include <WebView2.h>
 #include <algorithm>
+#include <cwchar>
 #include <memory>
 #include <string>
 
@@ -17,6 +18,11 @@ constexpr wchar_t window_class[] = L"CyrusDesktopWindow";
 constexpr UINT_PTR startup_timer = 1;
 constexpr UINT_PTR retry_timer = 2;
 constexpr int retry_button_id = 100;
+constexpr UINT tray_message = WM_APP + 1;
+constexpr UINT tray_icon_id = 1;
+constexpr UINT menu_open = 200;
+constexpr UINT menu_quit = 201;
+UINT taskbar_created = 0;
 using DesktopEvent = void (__stdcall *)(DWORD, BOOL, void *);
 
 struct Session {
@@ -32,6 +38,67 @@ struct Session {
     bool waiting = false;
     bool retried = false;
     bool interactive = false;
+    NOTIFYICONDATAW tray{};
+    bool tray_visible = false;
+    bool tray_tip_shown = false;
+    bool quitting = false;
+
+    void add_tray() {
+        tray = {};
+        tray.cbSize = sizeof(tray);
+        tray.hWnd = window;
+        tray.uID = tray_icon_id;
+        tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        tray.uCallbackMessage = tray_message;
+        tray.hIcon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+        if (!tray.hIcon) tray.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        wcscpy_s(tray.szTip, L"Cyrus");
+        tray_visible = Shell_NotifyIconW(NIM_ADD, &tray) != FALSE;
+    }
+
+    void remove_tray() {
+        if (tray_visible) Shell_NotifyIconW(NIM_DELETE, &tray);
+        tray_visible = false;
+    }
+
+    void restore() const {
+        ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(window);
+    }
+
+    // Closing the window keeps Cyrus (and any voice call) running; Quit in the tray menu exits.
+    void hide_to_tray() {
+        ShowWindow(window, SW_HIDE);
+        if (tray_tip_shown) return;
+        tray_tip_shown = true;
+        NOTIFYICONDATAW tip = tray;
+        tip.uFlags = NIF_INFO;
+        tip.dwInfoFlags = NIIF_INFO;
+        wcscpy_s(tip.szInfoTitle, L"Cyrus is still running");
+        wcscpy_s(tip.szInfo, L"Voice calls continue in the background. Use the tray icon to open or quit Cyrus.");
+        Shell_NotifyIconW(NIM_MODIFY, &tip);
+    }
+
+    void show_menu() {
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        AppendMenuW(menu, MF_STRING, menu_open, L"Open Cyrus");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, menu_quit, L"Quit Cyrus");
+        POINT at{};
+        GetCursorPos(&at);
+        SetForegroundWindow(window);
+        const UINT choice = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, window, nullptr));
+        PostMessageW(window, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+        if (choice == menu_open) {
+            restore();
+        } else if (choice == menu_quit) {
+            quitting = true;
+            DestroyWindow(window);
+        }
+    }
 
     void resize() const {
         RECT area{};
@@ -99,7 +166,31 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(created->lpCreateParams));
     }
     auto *session = reinterpret_cast<Session *>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (session && message == tray_message) {
+        switch (LOWORD(lparam)) {
+            case WM_LBUTTONUP:
+            case WM_LBUTTONDBLCLK:
+                session->restore();
+                break;
+            case WM_RBUTTONUP:
+            case WM_CONTEXTMENU:
+                session->show_menu();
+                break;
+        }
+        return 0;
+    }
+    if (session && taskbar_created && message == taskbar_created) {
+        session->tray_visible = false;
+        session->add_tray();
+        return 0;
+    }
     switch (message) {
+        case WM_CLOSE:
+            if (session && session->interactive && !session->quitting && session->tray_visible) {
+                session->hide_to_tray();
+                return 0;
+            }
+            break;
         case WM_GETMINMAXINFO: {
             const auto scale = GetDpiForWindow(window);
             auto *limits = reinterpret_cast<MINMAXINFO *>(lparam);
@@ -140,6 +231,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             }
             break;
         case WM_DESTROY:
+            if (session) session->remove_tray();
             KillTimer(window, startup_timer);
             KillTimer(window, retry_timer);
             if (session && session->controller) {
@@ -268,7 +360,10 @@ HRESULT open_window(const wchar_t *origin, const wchar_t *profile, DesktopEvent 
     type.lpfnWndProc = window_proc;
     type.lpszClassName = window_class;
     type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    type.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    type.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+    if (!type.hIcon) type.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    type.hIconSm = type.hIcon;
+    taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     type.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     if (!RegisterClassExW(&type)) return HRESULT_FROM_WIN32(GetLastError());
 
@@ -297,6 +392,7 @@ HRESULT open_window(const wchar_t *origin, const wchar_t *profile, DesktopEvent 
     SendMessageW(session->notice, WM_SETFONT, font, TRUE);
     SendMessageW(session->retry_button, WM_SETFONT, font, TRUE);
     SetTimer(session->window, startup_timer, 15000, nullptr);
+    session->add_tray();
     ShowWindow(session->window, SW_SHOWNORMAL);
     UpdateWindow(session->window);
 

@@ -7,6 +7,10 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    println!("cargo:rerun-if-changed=desktop/cyrus.rc");
+    embed_resource::compile("desktop/cyrus.rc", embed_resource::NONE)
+        .manifest_optional()
+        .expect("Embed the Cyrus icon");
     let sdk = env::var_os("CYRUS_WEBVIEW2_SDK").map_or_else(fetch_sdk, PathBuf::from);
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("x86_64") => "x64",

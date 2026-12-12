@@ -31,6 +31,8 @@ pub struct Room {
     pub peer_id: Option<i64>,
     pub peer_avatar: Option<String>,
     pub voice: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub voice_users: Vec<User>,
 }
 
 #[derive(Serialize)]
@@ -220,6 +222,7 @@ pub fn rooms(db: &Connection, user: i64) -> Result<Vec<Room>> {
             peer_id: r.get(5)?,
             peer_avatar: r.get(6)?,
             voice: r.get(7)?,
+            voice_users: Vec::new(),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

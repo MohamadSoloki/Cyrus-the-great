@@ -68,6 +68,7 @@ enum Rtc {
     Answer { sdp: String },
     Ice { candidate: Candidate },
     Restart,
+    Quality { level: String },
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -98,6 +99,7 @@ impl Rtc {
                         .is_none_or(|value| value.len() < 256)
             }
             Self::Restart => true,
+            Self::Quality { level } => matches!(level.as_str(), "auto" | "hd" | "full" | "quad" | "ultra"),
         }
     }
 }
@@ -189,6 +191,18 @@ impl Hub {
         }
         members.insert(peer.id.clone(), Entry { peer, out, slow });
         true
+    }
+
+    pub fn members(&self, room: i64) -> Vec<User> {
+        let rooms = self.room_peers.lock().expect("voice registry lock");
+        let mut users: Vec<User> = Vec::new();
+        for member in rooms.get(&room).into_iter().flat_map(|members| members.values()) {
+            if !users.iter().any(|user| user.id == member.peer.user.id) {
+                users.push(member.peer.user.clone());
+            }
+        }
+        users.sort_by_key(|user| user.id);
+        users
     }
 
     fn remove(&self, room: i64, id: &str) {
@@ -299,6 +313,7 @@ async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: 
         close(&mut socket, 4001, "This voice room is full").await;
         return;
     }
+    app.signal(Signal::Space(space));
     let mut heartbeat = tokio::time::interval(Duration::from_secs(12));
     heartbeat.tick().await;
     let mut window = Instant::now();
@@ -343,6 +358,7 @@ async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: 
         }
     }
     app.voice.remove(room, &id);
+    app.signal(Signal::Space(space));
 }
 
 #[cfg(test)]
@@ -406,5 +422,21 @@ mod tests {
         assert!(!join(1, "f").0);
         hub.remove(1, "a");
         assert!(join(1, "f").0);
+    }
+
+    #[test]
+    fn members_are_listed_once_and_quality_levels_are_checked() {
+        let hub = Hub {
+            room_peers: Mutex::default(),
+            ice_servers: vec![],
+        };
+        let (first, _first_events) = mpsc::channel(8);
+        let (second, _second_events) = mpsc::channel(8);
+        assert!(hub.add(1, peer("a"), first, Arc::new(Notify::new())));
+        assert!(hub.add(1, peer("b"), second, Arc::new(Notify::new())));
+        assert_eq!(hub.members(1).len(), 1, "one user in two tabs is listed once");
+        assert!(hub.members(2).is_empty());
+        assert!(Rtc::Quality { level: "hd".into() }.valid());
+        assert!(!Rtc::Quality { level: "8k".into() }.valid());
     }
 }
