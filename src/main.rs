@@ -20,6 +20,7 @@ use axum::{
 use rusqlite::Connection;
 use serde_json::json;
 use std::{
+    collections::HashMap,
     net::SocketAddr,
     path::PathBuf,
     sync::{
@@ -77,7 +78,11 @@ enum Signal {
     Room(i64),
     Space(i64),
     User(i64),
+    Typing(i64),
 }
+
+/// Who is typing, keyed by (room, user): when they last typed and their display name.
+type Typing = HashMap<(i64, i64), (std::time::Instant, String)>;
 
 #[derive(Clone)]
 struct App {
@@ -91,6 +96,7 @@ struct App {
     voice: Arc<voice::Hub>,
     shutdown: Arc<Notify>,
     ready: Arc<AtomicBool>,
+    typing: Arc<Mutex<Typing>>,
 }
 
 impl App {
@@ -211,6 +217,15 @@ fn router(app: App) -> Router {
             get(|| async {
                 asset(
                     include_str!("../web/outbox.js"),
+                    "text/javascript; charset=utf-8",
+                )
+            }),
+        )
+        .route(
+            "/chat.js",
+            get(|| async {
+                asset(
+                    include_str!("../web/chat.js"),
                     "text/javascript; charset=utf-8",
                 )
             }),
@@ -411,7 +426,7 @@ async fn prepare(
     std::fs::create_dir_all(&settings.data)?;
     let db_path = settings.data.join("cyrus.sqlite3");
     let db = Connection::open(&db_path)?;
-    db.execute_batch(include_str!("schema.sql"))?;
+    store::migrate(&db)?;
     #[cfg(windows)]
     update::clean_previous_staging();
     let app = App {
@@ -425,6 +440,7 @@ async fn prepare(
         voice: Arc::new(voice::Hub::from_env()?),
         shutdown: Arc::new(Notify::new()),
         ready: Arc::new(AtomicBool::new(!wait_for_window)),
+        typing: Arc::default(),
     };
     Ok((listener, app))
 }

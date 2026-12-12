@@ -31,6 +31,11 @@ const paths = {
   screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
   phone_off: '<path d="M3 15v-3a16 16 0 0 1 18 0v3h-5v-3a12 12 0 0 0-8 0v3H3Z"/>',
   fullscreen: '<path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/>',
+  smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14a4 4 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/>',
+  forward: '<path d="m15 5 6 6-6 6M21 11H9a5 5 0 0 0-5 5v3"/>',
+  pin: '<path d="M9 3h6l-1 6 3 3H7l3-3-1-6Zm3 9v9"/>',
+  play: '<path d="M8 5v14l11-7L8 5Z"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
   update: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
 };
 
@@ -224,14 +229,47 @@ function canManage(space) {
   return Boolean(space && space.role !== "member");
 }
 
-function navButton(name, active, visual, action, unread = false) {
+function navButton(name, active, visual, action, unread = false, count = 0, mentions = 0) {
   const el = button(name, active ? "active" : "", action);
   el.replaceChildren(visual, node("span", "nav-label", name));
   if (active) el.setAttribute("aria-current", "true");
   if (unread) {
-    el.append(node("span", "unread"));
-    el.setAttribute("aria-label", `${name}, unread messages`);
+    el.append(count ? badge(count, mentions) : node("span", "unread"));
+    el.setAttribute("aria-label", `${name}, ${count || ""} unread messages${mentions ? `, ${mentions} mentions` : ""}`);
   }
+  return el;
+}
+
+function badge(count, mentions = 0) {
+  return node("span", mentions ? "badge mention" : "badge", count > 99 ? "99+" : String(count));
+}
+
+const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+function listTime(seconds) {
+  const when = new Date(seconds * 1000);
+  return when.toDateString() === new Date().toDateString() ? timeFormat.format(when) : dayFormat.format(when);
+}
+
+function previewText(last) {
+  const body = last.kind === "voice" ? "🎤 Voice message" : last.kind === "file" ? `📎 ${last.text}` : last.text;
+  return last.mine ? `You: ${body}` : body;
+}
+
+function directRow(item, active) {
+  const el = button(item.name, `dm-row${item.id === active ? " active" : ""}`, () => openRoom(item.id));
+  const top = node("span", "dm-top");
+  top.append(node("span", "nav-label", item.name));
+  if (item.last) top.append(node("time", "dm-time", listTime(item.last.created)));
+  const bottom = node("span", "dm-bottom");
+  bottom.append(node("span", "dm-preview", item.last ? previewText(item.last) : "No messages yet"));
+  if (item.unread_count) bottom.append(badge(item.unread_count, item.mentions));
+  const text = node("span", "dm-text");
+  text.append(top, bottom);
+  el.replaceChildren(avatar(item.name, item.peer_id || item.id, "nav-icon", item.peer_avatar), text);
+  if (item.id === active) el.setAttribute("aria-current", "true");
+  if (item.unread_count) el.classList.add("has-unread");
+  el.setAttribute("aria-label", `${item.name}${item.unread_count ? `, ${item.unread_count} unread` : ""}${item.last ? `. ${previewText(item.last)}` : ""}`);
   return el;
 }
 
@@ -248,7 +286,8 @@ function renderSidebar() {
   const rooms = home.rooms.filter(room => room.space_id === selectedSpace);
   const textRooms = rooms.filter(room => !room.voice);
   const voiceRooms = rooms.filter(room => room.voice);
-  const directs = home.rooms.filter(room => room.space_id === null);
+  const directs = home.rooms.filter(room => room.space_id === null)
+    .sort((a, b) => (b.last?.created || 0) - (a.last?.created || 0) || b.id - a.id);
   const active = current?.room.id;
   $("profile-name").textContent = home.user.name;
   setAvatar($("profile-avatar"), home.user.name, home.user.id, home.user.avatar);
@@ -267,7 +306,7 @@ function renderSidebar() {
   $("voice-section").hidden = !voiceRooms.length;
   $("room-button").hidden = !canManage(space);
   const roomButton = item => {
-    const row = navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice);
+    const row = navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice, item.unread_count, item.mentions);
     if (!item.voice_users?.length) return row;
     const group = node("div", "voice-channel");
     const members = node("ul", "voice-members");
@@ -283,9 +322,7 @@ function renderSidebar() {
     list("room-list", textRooms, JSON.stringify([textRooms, active]), roomButton, "No rooms yet.");
     list("voice-list", voiceRooms, JSON.stringify([voiceRooms, active]), roomButton, "");
   }
-  list("direct-list", directs, JSON.stringify([directs, active]), item =>
-    navButton(item.name, item.id === active, avatar(item.name, item.peer_id || item.id, "nav-icon", item.peer_avatar), () => openRoom(item.id), item.unread),
-  "No direct messages yet.");
+  list("direct-list", directs, JSON.stringify([directs, active]), item => directRow(item, active), "No direct messages yet.");
 }
 
 function setSidebar(open) {
@@ -343,6 +380,9 @@ function stopThread() {
   current = null;
   clearTimeout(thread.retry);
   clearTimeout(thread.readTimer);
+  clearTyping(thread);
+  stopRecording(false);
+  $("pin-bar").hidden = true;
   thread.controller.abort();
   if (thread.socket) thread.socket.close();
 }
@@ -421,6 +461,7 @@ function connect(thread) {
   });
   socket.addEventListener("message", event => {
     if (current !== thread) return;
+    if (event.data === "typing") { refreshTyping(thread); return; }
     if (event.data === "refresh") {
       refreshHome().then(() => { if (!$("details").hidden && current === thread) renderDetails(thread); }).catch(() => {});
     }
@@ -456,7 +497,7 @@ function scheduleRead(thread) {
       await api(`/rooms/${thread.room.id}/read`, "POST", { through: latest });
       thread.lastRead = latest;
       if (current !== thread) return;
-      thread.room.unread = false;
+      Object.assign(thread.room, { unread: false, unread_count: 0, mentions: 0 });
       renderSidebar();
     } catch { /* The next scroll or connection update can retry. */ }
   }, 300);
@@ -476,7 +517,8 @@ async function sync(thread) {
       if (!initial && !payload.reset && payload.revision === thread.revision && payload.read_through === thread.readThrough) continue;
       const stick = initial || nearBottom();
       const previousNewest = Math.max(0, ...thread.items.keys());
-      if (initial || payload.reset) {
+      const reload = initial || payload.reset;
+      if (reload) {
         payload = await api(`${path}/history`, "GET", undefined, thread.controller.signal);
         if (current !== thread) return;
         thread.items.clear();
@@ -492,13 +534,19 @@ async function sync(thread) {
         const reply = changes.get(item.reply_to);
         if (reply) item.reply_preview = reply.content === null ? null : (reply.content || reply.file?.name)?.slice(0, 120);
       }
+      if (reload) loadPins(thread);
+      else applyPins(thread, payload.messages);
+      if (thread.typingNames?.length) refreshTyping(thread);
       thread.revision = payload.revision;
       thread.readThrough = payload.read_through;
       renderTimeline(thread);
       if (stick) scrollBottom();
       scheduleRead(thread);
-      if (!initial && payload.messages.some(item => item.id > previousNewest && item.user.id !== home.user.id)) {
-        $("announce").textContent = `New message in ${thread.room.name}.`;
+      if (!initial && payload.messages.some(item => item.id > previousNewest)) {
+        refreshHome().catch(() => {});
+        if (payload.messages.some(item => item.id > previousNewest && item.user.id !== home.user.id)) {
+          $("announce").textContent = `New message in ${thread.room.name}.`;
+        }
       }
     } while (thread.pendingSync && current === thread);
   } catch (error) {
@@ -551,6 +599,7 @@ function messageRow(thread, item, grouped) {
     byline.append(node("span", "send-state", read ? "Read" : "Sent"));
   }
   body.append(byline);
+  if (item.forwarded) body.append(node("div", "forwarded", `Forwarded from ${item.forwarded}`));
   if (item.reply_to) {
     const parent = thread.items.get(item.reply_to);
     const preview = button("Go to original message", "reply-preview", () => jumpTo(item.reply_to), "reply");
@@ -559,21 +608,24 @@ function messageRow(thread, item, grouped) {
   }
   if (item.content) {
     const copy = node("div", "message-copy");
-    copy.append(formatText(item.content));
+    copy.append(formatText(item.content, item.mentions));
     body.append(copy);
   }
   if (item.file) body.append(attachmentCard(thread.room.id, item));
-  if (item.likes) {
-    const reaction = button(item.liked ? "Remove like" : "Like message", "like-chip", () => likeMessage(thread, item), "heart");
-    reaction.append(node("span", "", String(item.likes)));
-    reaction.setAttribute("aria-pressed", String(item.liked));
-    body.append(reaction);
-  }
+  const chips = reactionChips(thread, item);
+  if (chips) body.append(chips);
   const actions = node("div", "message-actions");
+  const reactButton = button("Add reaction", "small-icon", event => openReactionPicker(thread, item, event.currentTarget), "smile");
+  reactButton.dataset.picker = "1";
+  if (item.mentions?.includes(home.user.handle) && item.user.id !== home.user.id) entry.classList.add("mentioned");
   actions.append(
     button("Reply to message", "small-icon", () => setContext("reply", item), "reply"),
-    button(item.liked ? "Remove like" : "Like message", "small-icon", () => likeMessage(thread, item), "heart"),
+    reactButton,
+    button("Forward message", "small-icon", () => forwardMessage(thread, item), "forward"),
   );
+  if (!thread.room.space_id || canManage(currentSpace())) {
+    actions.append(button(item.pinned ? "Unpin message" : "Pin message", "small-icon", () => pinMessage(thread, item), "pin"));
+  }
   const own = item.user.id === home.user.id;
   if (own) actions.append(button("Edit message", "small-icon", () => setContext("edit", item), "edit"));
   if (own || canManage(currentSpace())) actions.append(button("Delete message", "small-icon", () => confirmDelete(thread, item), "trash"));
@@ -600,6 +652,7 @@ function messageRow(thread, item, grouped) {
 
 function attachmentCard(room, item) {
   const file = item.file;
+  if (file.voice_seconds) return voicePlayer(room, item);
   const path = `/api/rooms/${room}/messages/${item.id}/file`;
   const card = node("div", "attachment-card");
   if (file.image_type) {
@@ -676,7 +729,7 @@ function refreshComposer() {
   const file = context?.type === "edit" ? null : drafts.get(current?.room.id)?.file;
   $("attachment-draft").hidden = !file;
   $("attachment-draft-name").textContent = file?.name || "";
-  $("attach-button").disabled = context?.type === "edit";
+  $("attach-button").disabled = $("record-button").disabled = context?.type === "edit";
   $("composer-context").hidden = !context;
   $("composer-context-text").textContent = !context ? "" : context.type === "edit"
     ? "Editing your message"
@@ -739,13 +792,6 @@ async function sendMessage(event) {
       $("compose-text").focus();
     }
   }
-}
-
-async function likeMessage(thread, item) {
-  try {
-    await api(`/rooms/${thread.room.id}/messages/${item.id}/like`, "POST", { liked: !item.liked });
-    await sync(thread);
-  } catch (error) { toast(error.message); }
 }
 
 function dialog(title, children, presentation = "") {
@@ -1127,4 +1173,5 @@ window.addEventListener("online", () => { if (current) sync(current); wakeOutbox
 setInterval(() => { if (home && !document.hidden) refreshHome().catch(() => {}); }, 8000);
 initExperience();
 initVoice();
+initChat();
 launch();

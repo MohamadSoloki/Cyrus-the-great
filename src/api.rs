@@ -61,6 +61,11 @@ pub fn routes() -> Router<App> {
         .route("/rooms/{room}/messages/{id}/file", get(download_file))
         .route("/rooms/{room}/messages/{id}", patch(edit).delete(delete))
         .route("/rooms/{room}/messages/{id}/like", post(like))
+        .route("/rooms/{room}/messages/{id}/react", post(react))
+        .route("/rooms/{room}/messages/{id}/pin", post(pin))
+        .route("/rooms/{room}/forward", post(forward))
+        .route("/rooms/{room}/pins", get(pins))
+        .route("/rooms/{room}/typing", get(typing_now).post(typing))
         .route("/rooms/{room}/live", get(live))
         .route("/rooms/{room}/voice", get(crate::voice::upgrade))
 }
@@ -761,6 +766,7 @@ struct SendInput {
     nonce: String,
     reply_to: Option<i64>,
     sender: Option<i64>,
+    voice_seconds: Option<i64>,
 }
 #[derive(Deserialize)]
 struct Edit {
@@ -806,7 +812,9 @@ async fn publish_message(
         nonce,
         reply_to: input.reply_to,
         file,
+        forwarded: None,
     };
+    let user_typing = app.clone();
     let result = auth
         .run(&app, move |db, user| {
             if sender.is_some_and(|id| id != user.id) {
@@ -817,6 +825,11 @@ async fn publish_message(
             store::send(db, room, user.id, input, now())
         })
         .await?;
+    user_typing
+        .typing
+        .lock()
+        .map_err(|_| Error::internal())?
+        .remove(&(room, result.user.id));
     app.signal(Signal::Room(room));
     Ok(Json(result))
 }
@@ -884,13 +897,20 @@ async fn send_file(
                     name,
                     image_type,
                     data: data.to_vec(),
+                    voice_seconds: None,
                 });
             }
             _ => return Err(Error::bad("Attach one file per message.")),
         }
     }
     let message = message.ok_or(Error::bad("Message information is required."))?;
-    let file = file.ok_or(Error::bad("Select a file to send."))?;
+    let mut file = file.ok_or(Error::bad("Select a file to send."))?;
+    if let Some(seconds) = message.voice_seconds {
+        if !(1..=600).contains(&seconds) || audio_type(&file.data).is_none() {
+            return Err(Error::bad("Voice messages must be audio up to 10 minutes."));
+        }
+        file.voice_seconds = Some(seconds);
+    }
     publish_message(app, auth, room, message, Some(file)).await
 }
 
@@ -903,6 +923,18 @@ fn image_type(data: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
         Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn audio_type(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        Some("audio/webm")
+    } else if data.starts_with(b"OggS") {
+        Some("audio/ogg")
+    } else if data.get(4..8) == Some(b"ftyp") {
+        Some("audio/mp4")
     } else {
         None
     }
@@ -925,7 +957,15 @@ async fn download_file(
             store::message_file(db, room, user.id, id)
         })
         .await?;
-    let image = file.image_type.as_deref().filter(|_| query.preview);
+    let voice = file
+        .voice_seconds
+        .and_then(|_| audio_type(&file.data))
+        .filter(|_| query.preview);
+    let image = file
+        .image_type
+        .as_deref()
+        .filter(|_| query.preview)
+        .or(voice);
     let encoded = file
         .name
         .bytes()
@@ -993,7 +1033,128 @@ async fn like(
     Path((room, id)): Path<(i64, i64)>,
     Json(input): Json<Like>,
 ) -> Result<StatusCode> {
-    mutate(app, auth, room, id, store::Change::Like(input.liked)).await
+    mutate(
+        app,
+        auth,
+        room,
+        id,
+        store::Change::React("❤️".into(), input.liked),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct React {
+    emoji: String,
+    on: bool,
+}
+
+async fn react(
+    State(app): State<App>,
+    auth: Auth,
+    Path((room, id)): Path<(i64, i64)>,
+    Json(input): Json<React>,
+) -> Result<StatusCode> {
+    mutate(
+        app,
+        auth,
+        room,
+        id,
+        store::Change::React(input.emoji, input.on),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct Pin {
+    pinned: bool,
+}
+
+async fn pin(
+    State(app): State<App>,
+    auth: Auth,
+    Path((room, id)): Path<(i64, i64)>,
+    Json(input): Json<Pin>,
+) -> Result<StatusCode> {
+    mutate(app, auth, room, id, store::Change::Pin(input.pinned)).await
+}
+
+async fn pins(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+) -> Result<Json<Vec<store::Message>>> {
+    auth.run(&app, move |db, user| Ok(Json(store::pins(db, room, user.id)?)))
+        .await
+}
+
+#[derive(Deserialize)]
+struct Forward {
+    from_room: i64,
+    message_id: i64,
+    nonce: String,
+}
+
+async fn forward(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+    Json(input): Json<Forward>,
+) -> Result<Json<store::Message>> {
+    let nonce = Uuid::parse_str(&input.nonce)
+        .map_err(|_| Error::bad("A valid send ID is required."))?
+        .simple()
+        .to_string();
+    let result = auth
+        .run(&app, move |db, user| {
+            store::forward(db, room, user.id, input.from_room, input.message_id, nonce, now())
+        })
+        .await?;
+    app.signal(Signal::Room(room));
+    Ok(Json(result))
+}
+
+const TYPING_SECONDS: u64 = 5;
+
+async fn typing(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+) -> Result<StatusCode> {
+    let user = auth
+        .run(&app, move |db, user| {
+            store::room_access(db, room, user.id)?;
+            Ok(user)
+        })
+        .await?;
+    {
+        let mut typing = app.typing.lock().map_err(|_| Error::internal())?;
+        typing.retain(|_, (at, _)| at.elapsed().as_secs() < TYPING_SECONDS);
+        typing.insert((room, user.id), (std::time::Instant::now(), user.name));
+    }
+    app.signal(Signal::Typing(room));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn typing_now(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+) -> Result<Json<Vec<String>>> {
+    let me = auth
+        .run(&app, move |db, user| {
+            store::room_access(db, room, user.id)?;
+            Ok(user.id)
+        })
+        .await?;
+    let typing = app.typing.lock().map_err(|_| Error::internal())?;
+    let mut names: Vec<_> = typing
+        .iter()
+        .filter(|((r, u), (at, _))| *r == room && *u != me && at.elapsed().as_secs() < TYPING_SECONDS)
+        .map(|(_, (_, name))| name.clone())
+        .collect();
+    names.sort();
+    Ok(Json(names))
 }
 
 async fn live(
@@ -1033,6 +1194,7 @@ async fn follow(
             _ = heartbeat.tick() => "sync",
             signal = receiver.recv() => match signal {
                 Ok(Signal::Room(id)) if room == id => "sync",
+                Ok(Signal::Typing(id)) if room == id => "typing",
                 Ok(Signal::Space(id)) if space == Some(id) => "refresh",
                 Ok(Signal::User(id)) if user == id => "refresh",
                 Err(RecvError::Lagged(_)) => "refresh",

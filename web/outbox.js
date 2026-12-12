@@ -45,9 +45,9 @@ async function restoreOutbox(sender) {
   }
 }
 
-async function enqueueMessage(room, sender, content, replyTo, file) {
+async function enqueueMessage(room, sender, content, replyTo, file, voiceSeconds) {
   const entry = {
-    room, sender, content, replyTo, file,
+    room, sender, content, replyTo, file, voiceSeconds,
     nonce: crypto.randomUUID().replaceAll("-", ""),
     created: Date.now(),
   };
@@ -96,7 +96,7 @@ async function flushOutbox() {
   let accepted = false;
   try {
     const path = `/rooms/${entry.room}/messages`;
-    const data = { content: entry.content, nonce: entry.nonce, reply_to: entry.replyTo, sender };
+    const data = { content: entry.content, nonce: entry.nonce, reply_to: entry.replyTo, sender, voice_seconds: entry.voiceSeconds };
     const message = entry.file
       ? await uploadMessage(path, data, entry.file, progress => {
           entry.progress = progress;

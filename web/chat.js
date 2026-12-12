@@ -1,0 +1,345 @@
+"use strict";
+
+// Telegram-style messaging: reactions, forwarding, pins, typing, voice messages and mentions.
+const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉", "👎", "😡", "🤔", "👏"];
+const MAX_VOICE_SECONDS = 600;
+
+function clock(seconds) {
+  const whole = Math.max(0, Math.round(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+/* Reactions */
+
+function reactionChips(thread, item) {
+  if (!item.reactions?.length) return null;
+  const row = node("div", "reactions");
+  for (const reaction of item.reactions) {
+    const chip = button("", "reaction-chip", () => react(thread, item, reaction.emoji, !reaction.mine));
+    chip.replaceChildren(node("span", "", reaction.emoji), node("span", "", String(reaction.count)));
+    chip.setAttribute("aria-pressed", String(reaction.mine));
+    chip.setAttribute("aria-label", `${reaction.emoji} ${reaction.count}${reaction.mine ? ", remove your reaction" : ""}`);
+    row.append(chip);
+  }
+  return row;
+}
+
+async function react(thread, item, emoji, on) {
+  try {
+    await api(`/rooms/${thread.room.id}/messages/${item.id}/react`, "POST", { emoji, on });
+    await sync(thread);
+  } catch (error) { toast(error.message); }
+}
+
+let picker = null;
+
+function closePicker() {
+  picker?.remove();
+  picker = null;
+}
+
+function openReactionPicker(thread, item, anchor) {
+  closePicker();
+  picker = node("div", "reaction-picker");
+  picker.setAttribute("role", "menu");
+  for (const emoji of REACTIONS) {
+    const mine = item.reactions.some(reaction => reaction.emoji === emoji && reaction.mine);
+    const choice = button(emoji, "emoji-button", () => { closePicker(); react(thread, item, emoji, !mine); });
+    choice.setAttribute("aria-label", `${mine ? "Remove" : "React with"} ${emoji}`);
+    picker.append(choice);
+  }
+  document.body.append(picker);
+  const box = anchor.getBoundingClientRect();
+  const width = picker.offsetWidth;
+  const height = picker.offsetHeight;
+  picker.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, box.right - width))}px`;
+  picker.style.top = `${box.top - height - 6 < 8 ? box.bottom + 6 : box.top - height - 6}px`;
+  picker.firstChild.focus();
+}
+
+/* Forwarding */
+
+function forwardMessage(thread, item) {
+  const rows = home.rooms.filter(room => !room.voice).map(room => {
+    const where = home.spaces.find(space => space.id === room.space_id)?.name || "Direct message";
+    const row = button(room.name, "forward-row", async () => {
+      try {
+        await api(`/rooms/${room.id}/forward`, "POST", {
+          from_room: thread.room.id, message_id: item.id, nonce: crypto.randomUUID().replaceAll("-", ""),
+        });
+        $("dialog").close();
+        toast(`Forwarded to ${room.name}`);
+        if (current?.room.id === room.id) sync(current);
+        refreshHome().catch(() => {});
+      } catch (error) { toast(error.message); }
+    });
+    row.replaceChildren(icon(room.space_id ? "hash" : "chat"), node("span", "nav-label", room.name), node("span", "forward-where", where));
+    return row;
+  });
+  const list = node("div", "forward-list");
+  list.append(...rows);
+  dialog("Forward message", [rows.length ? list : node("p", "", "No conversations to forward to.")]);
+}
+
+/* Pins */
+
+async function pinMessage(thread, item) {
+  try {
+    await api(`/rooms/${thread.room.id}/messages/${item.id}/pin`, "POST", { pinned: !item.pinned });
+    await sync(thread);
+  } catch (error) { toast(error.message); }
+}
+
+async function loadPins(thread) {
+  try {
+    const pins = await api(`/rooms/${thread.room.id}/pins`, "GET", undefined, thread.controller.signal);
+    if (current !== thread) return;
+    thread.pins = pins;
+    thread.pinIndex = 0;
+    renderPinBar(thread);
+  } catch { /* The next full reload retries. */ }
+}
+
+function applyPins(thread, messages) {
+  const pins = thread.pins || [];
+  for (const message of messages) {
+    const at = pins.findIndex(pin => pin.id === message.id);
+    if (message.pinned && message.content !== null) {
+      if (at >= 0) pins[at] = message;
+      else pins.unshift(message);
+    } else if (at >= 0) pins.splice(at, 1);
+  }
+  thread.pins = pins;
+  renderPinBar(thread);
+}
+
+function renderPinBar(thread) {
+  if (current !== thread) return;
+  const pins = thread.pins || [];
+  thread.pinIndex = Math.min(thread.pinIndex || 0, Math.max(0, pins.length - 1));
+  $("pin-bar").hidden = !pins.length || thread.room.voice;
+  if (!pins.length) return;
+  const pin = pins[thread.pinIndex];
+  $("pin-title").textContent = pins.length > 1 ? `Pinned message ${thread.pinIndex + 1} of ${pins.length}` : "Pinned message";
+  $("pin-preview").textContent = (pin.content || pin.file?.name || "").slice(0, 160);
+}
+
+function jumpToPin() {
+  const thread = current;
+  if (!thread?.pins?.length) return;
+  jumpTo(thread.pins[thread.pinIndex].id);
+  thread.pinIndex = (thread.pinIndex + 1) % thread.pins.length;
+  renderPinBar(thread);
+}
+
+/* Typing */
+
+function noteTyping(thread) {
+  if (!thread || thread.context?.type === "edit" || !$("compose-text").value.trim()) return;
+  if (Date.now() - (thread.typingSent || 0) < 3000) return;
+  thread.typingSent = Date.now();
+  api(`/rooms/${thread.room.id}/typing`, "POST", {}).catch(() => {});
+}
+
+async function refreshTyping(thread) {
+  try {
+    const names = await api(`/rooms/${thread.room.id}/typing`, "GET", undefined, thread.controller.signal);
+    if (current !== thread) return;
+    thread.typingNames = names;
+    $("typing-note").textContent = !names.length ? "" : names.length === 1 ? `${names[0]} is typing…`
+      : names.length === 2 ? `${names[0]} and ${names[1]} are typing…` : "Several people are typing…";
+    clearTimeout(thread.typingTimer);
+    if (names.length) thread.typingTimer = setTimeout(() => refreshTyping(thread), 5200);
+  } catch { /* Typing is best effort. */ }
+}
+
+function clearTyping(thread) {
+  clearTimeout(thread.typingTimer);
+  $("typing-note").textContent = "";
+}
+
+/* Voice messages */
+
+let recorder = null;
+
+function paintRecording() {
+  $("recording").hidden = !recorder;
+  document.querySelector(".composer-entry").hidden = Boolean(recorder);
+  $("recording-time").textContent = recorder ? clock((Date.now() - recorder.started) / 1000) : "0:00";
+}
+
+async function startRecording() {
+  const thread = current;
+  if (!thread || recorder || thread.context?.type === "edit") return;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    toast("Cyrus needs microphone access to record a voice message.");
+    return;
+  }
+  if (current !== thread || recorder) { stream.getTracks().forEach(track => track.stop()); return; }
+  const type = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"].find(item => MediaRecorder.isTypeSupported(item));
+  const media = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+  const state = { media, stream, chunks: [], thread, started: Date.now(), send: false };
+  recorder = state;
+  media.ondataavailable = event => { if (event.data.size) state.chunks.push(event.data); };
+  media.onstop = () => {
+    clearInterval(state.timer);
+    stream.getTracks().forEach(track => track.stop());
+    if (recorder === state) recorder = null;
+    paintRecording();
+    if (state.send) queueVoice(state);
+  };
+  state.timer = setInterval(() => {
+    paintRecording();
+    if (Date.now() - state.started >= MAX_VOICE_SECONDS * 1000) stopRecording(true);
+  }, 250);
+  media.start();
+  paintRecording();
+}
+
+function stopRecording(send) {
+  if (!recorder) return;
+  recorder.send = send;
+  if (recorder.media.state !== "inactive") recorder.media.stop();
+}
+
+async function queueVoice(state) {
+  const seconds = Math.min(MAX_VOICE_SECONDS, Math.round((Date.now() - state.started) / 1000));
+  if (seconds < 1) { toast("Record a little longer to send a voice message."); return; }
+  const mime = (state.media.mimeType || "audio/webm").split(";")[0];
+  const extension = mime.includes("mp4") ? "m4a" : mime.includes("ogg") ? "ogg" : "webm";
+  const file = new File(state.chunks, `Voice message.${extension}`, { type: mime });
+  if (file.size > MAX_ATTACHMENT) { toast("This recording is too large to send."); return; }
+  try {
+    await enqueueMessage(state.thread.room.id, home.user.id, "", null, file, seconds);
+    wakeOutbox();
+    if (current === state.thread) { renderTimeline(current); scrollBottom(); }
+  } catch { toast("Cyrus could not save this voice message on this device."); }
+}
+
+const voiceState = { key: null, audio: null, paint: null };
+
+function voicePlayer(room, item) {
+  const key = `${room}:${item.id}`;
+  const total = item.file.voice_seconds;
+  const play = button("Play voice message", "voice-play", toggle, "play");
+  const fill = node("div", "voice-fill");
+  const track = node("div", "voice-track");
+  const label = node("span", "voice-time", clock(total));
+  track.append(fill);
+  function paint() {
+    const audio = voiceState.key === key ? voiceState.audio : null;
+    const time = audio?.currentTime || 0;
+    const running = Boolean(audio && !audio.paused);
+    fill.style.width = `${Math.min(100, 100 * time / total)}%`;
+    label.textContent = clock(time > 0 ? total - time : total);
+    play.replaceChildren(icon(running ? "pause" : "play"));
+    play.setAttribute("aria-label", running ? "Pause voice message" : "Play voice message");
+    play.title = play.getAttribute("aria-label");
+  }
+  function toggle() {
+    if (voiceState.key !== key) {
+      voiceState.audio?.pause();
+      voiceState.paint?.();
+      const audio = new Audio(`/api/rooms/${room}/messages/${item.id}/file?preview=true`);
+      for (const name of ["timeupdate", "play", "pause"]) audio.addEventListener(name, () => voiceState.paint?.());
+      audio.addEventListener("ended", () => { audio.currentTime = 0; });
+      audio.addEventListener("error", () => toast("Cyrus could not play this voice message."));
+      Object.assign(voiceState, { key, audio });
+    }
+    voiceState.paint = paint;
+    const audio = voiceState.audio;
+    if (audio.paused) audio.play().catch(() => toast("Cyrus could not play this voice message."));
+    else audio.pause();
+  }
+  if (voiceState.key === key) voiceState.paint = paint;
+  paint();
+  const wrap = node("div", "voice-player");
+  wrap.append(play, track, label);
+  return wrap;
+}
+
+/* Mentions */
+
+let mentionState = null;
+
+async function mentionCandidates(thread) {
+  if (!thread.room.space_id) return [];
+  thread.members ??= api(`/spaces/${thread.room.space_id}/members`, "GET", undefined, thread.controller.signal)
+    .then(list => list.map(entry => entry.user))
+    .catch(() => { thread.members = null; return []; });
+  return thread.members;
+}
+
+async function updateMentions() {
+  const thread = current;
+  const input = $("compose-text");
+  const caret = input.selectionStart;
+  const match = /(?:^|[^A-Za-z0-9_])@([A-Za-z0-9_]{0,24})$/.exec(input.value.slice(0, caret));
+  if (!thread || !match) return closeMentions();
+  const members = await mentionCandidates(thread);
+  if (current !== thread || input.selectionStart !== caret) return;
+  const query = match[1].toLowerCase();
+  const matches = members.filter(user => user.id !== home.user.id
+    && (user.handle.startsWith(query) || user.name.toLowerCase().includes(query))).slice(0, 6);
+  if (!matches.length) return closeMentions();
+  mentionState = { start: caret - match[1].length - 1, caret, matches, index: 0 };
+  renderMentions();
+}
+
+function renderMentions() {
+  const menu = $("mention-menu");
+  menu.hidden = false;
+  menu.replaceChildren(...mentionState.matches.map((user, index) => {
+    const row = button(user.name, `mention-row${index === mentionState.index ? " active" : ""}`, () => pickMention(index));
+    row.setAttribute("role", "option");
+    row.addEventListener("mousedown", event => event.preventDefault());
+    row.replaceChildren(avatar(user.name, user.id, "mini", user.avatar), node("span", "nav-label", user.name), node("span", "mention-handle", `@${user.handle}`));
+    return row;
+  }));
+}
+
+function pickMention(index) {
+  const user = mentionState.matches[index];
+  const { start, caret } = mentionState;
+  const input = $("compose-text");
+  input.setRangeText(`@${user.handle} `, start, caret, "end");
+  closeMentions();
+  input.dispatchEvent(new Event("input"));
+  input.focus();
+}
+
+function closeMentions() {
+  mentionState = null;
+  $("mention-menu").hidden = true;
+}
+
+function initChat() {
+  const input = $("compose-text");
+  input.addEventListener("input", () => { noteTyping(current); updateMentions(); });
+  input.addEventListener("blur", closeMentions);
+  input.addEventListener("keydown", event => {
+    if (!mentionState) return;
+    const last = mentionState.matches.length - 1;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      mentionState.index = event.key === "ArrowDown" ? (mentionState.index >= last ? 0 : mentionState.index + 1)
+        : (mentionState.index <= 0 ? last : mentionState.index - 1);
+      renderMentions();
+    } else if (event.key === "Enter" || event.key === "Tab") pickMention(mentionState.index);
+    else if (event.key === "Escape") closeMentions();
+    else return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  $("pin-jump").addEventListener("click", jumpToPin);
+  if (navigator.mediaDevices?.getUserMedia && window.MediaRecorder) $("record-button").addEventListener("click", startRecording);
+  else $("record-button").hidden = true;
+  $("recording-cancel").addEventListener("click", () => stopRecording(false));
+  $("recording-send").addEventListener("click", () => stopRecording(true));
+  document.addEventListener("click", event => {
+    if (picker && !picker.contains(event.target) && !event.target.closest?.("[data-picker]")) closePicker();
+  });
+  document.addEventListener("keydown", event => { if (event.key === "Escape") closePicker(); });
+}

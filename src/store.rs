@@ -1,6 +1,6 @@
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const PAGE: i64 = 50;
@@ -28,11 +28,23 @@ pub struct Room {
     pub name: String,
     pub topic: String,
     pub unread: bool,
+    pub unread_count: i64,
+    pub mentions: i64,
+    pub last: Option<LastMessage>,
     pub peer_id: Option<i64>,
     pub peer_avatar: Option<String>,
     pub voice: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub voice_users: Vec<User>,
+}
+
+#[derive(Serialize)]
+pub struct LastMessage {
+    pub text: String,
+    pub kind: &'static str,
+    pub created: i64,
+    pub mine: bool,
+    pub author: String,
 }
 
 #[derive(Serialize)]
@@ -50,10 +62,19 @@ pub struct Message {
     pub edited: Option<i64>,
     pub reply_to: Option<i64>,
     pub reply_preview: Option<String>,
-    pub likes: i64,
-    pub liked: bool,
+    pub reactions: Vec<Reaction>,
+    pub pinned: bool,
+    pub forwarded: Option<String>,
+    pub mentions: Vec<String>,
     pub send_id: Option<String>,
     pub file: Option<MessageFileInfo>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Reaction {
+    pub emoji: String,
+    pub count: i64,
+    pub mine: bool,
 }
 
 #[derive(Serialize)]
@@ -61,13 +82,20 @@ pub struct MessageFileInfo {
     pub name: String,
     pub image_type: Option<String>,
     pub size: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_seconds: Option<i64>,
 }
 
 pub struct MessageFile {
     pub name: String,
     pub image_type: Option<String>,
     pub data: Vec<u8>,
+    pub voice_seconds: Option<i64>,
 }
+
+pub const REACTIONS: [&str; 12] = [
+    "👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉", "👎", "😡", "🤔", "👏",
+];
 
 #[derive(Serialize)]
 pub struct Snapshot {
@@ -88,9 +116,12 @@ pub struct Updates {
 const MESSAGE_QUERY: &str = "
     SELECT m.id, u.id, u.handle, u.name, u.avatar, m.content, m.created, m.edited, m.reply_to,
         substr(COALESCE(NULLIF(reply.content, ''), rf.name), 1, 120),
-        (SELECT COUNT(*) FROM reactions WHERE message_id=m.id),
-        EXISTS(SELECT 1 FROM reactions WHERE message_id=m.id AND user_id=?1),
-        CASE WHEN m.user_id=?1 THEN m.nonce END, f.name, f.image_type, length(f.data)
+        (SELECT json_group_array(json_object('emoji',emoji,'count',n,'mine',json(CASE WHEN mine THEN 'true' ELSE 'false' END)))
+         FROM (SELECT emoji,COUNT(*) n,MAX(user_id=?1) mine FROM reactions WHERE message_id=m.id
+               GROUP BY emoji ORDER BY MIN(rowid))),
+        CASE WHEN m.user_id=?1 THEN m.nonce END, f.name, f.image_type, length(f.data), f.voice_seconds,
+        EXISTS(SELECT 1 FROM pins WHERE message_id=m.id), m.forwarded,
+        (SELECT group_concat(mu.handle) FROM mentions mn JOIN users mu ON mu.id=mn.user_id WHERE mn.message_id=m.id)
     FROM messages m JOIN public_users u ON u.id=m.user_id
     LEFT JOIN messages reply ON reply.id=m.reply_to
     LEFT JOIN message_files rf ON rf.message_id=reply.id
@@ -117,11 +148,12 @@ impl User {
 
 impl Message {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
-        let file = match row.get::<_, Option<String>>(13)? {
+        let file = match row.get::<_, Option<String>>(12)? {
             Some(name) => Some(MessageFileInfo {
                 name,
-                image_type: row.get(14)?,
-                size: row.get(15)?,
+                image_type: row.get(13)?,
+                size: row.get(14)?,
+                voice_seconds: row.get(15)?,
             }),
             None => None,
         };
@@ -133,9 +165,14 @@ impl Message {
             edited: row.get(7)?,
             reply_to: row.get(8)?,
             reply_preview: row.get(9)?,
-            likes: row.get(10)?,
-            liked: row.get(11)?,
-            send_id: row.get(12)?,
+            reactions: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(),
+            send_id: row.get(11)?,
+            pinned: row.get(16)?,
+            forwarded: row.get(17)?,
+            mentions: row
+                .get::<_, Option<String>>(18)?
+                .map(|list| list.split(',').map(String::from).collect())
+                .unwrap_or_default(),
             file,
         })
     }
@@ -202,26 +239,58 @@ pub fn spaces(db: &Connection, user: i64) -> Result<Vec<Space>> {
 pub fn rooms(db: &Connection, user: i64) -> Result<Vec<Room>> {
     let mut statement = db.prepare(
         "SELECT r.id,r.space_id,COALESCE(peer.name,r.name),r.topic,
-         EXISTS(SELECT 1 FROM messages m WHERE m.room_id=r.id AND m.content IS NOT NULL
-                AND m.user_id!=?1 AND m.id>COALESCE(rd.last_message,0)),peer.id,peer.avatar,
-         EXISTS(SELECT 1 FROM voice_rooms WHERE room_id=r.id)
+         (SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.room_id=r.id AND m.content IS NOT NULL
+                AND m.user_id!=?1 AND m.id>COALESCE(rd.last_message,0) LIMIT 100)),
+         (SELECT COUNT(*) FROM mentions mn JOIN messages m ON m.id=mn.message_id
+                WHERE mn.user_id=?1 AND m.room_id=r.id AND m.content IS NOT NULL
+                AND m.user_id!=?1 AND m.id>COALESCE(rd.last_message,0)),
+         peer.id,peer.avatar,
+         EXISTS(SELECT 1 FROM voice_rooms WHERE room_id=r.id),
+         lm.content,lf.name,lf.voice_seconds,lm.created,lm.user_id,lu.name
          FROM rooms r
          LEFT JOIN members me ON me.space_id=r.space_id AND me.user_id=?1
          LEFT JOIN direct d ON d.room_id=r.id AND ?1 IN (d.first_user,d.second_user)
          LEFT JOIN public_users peer ON peer.id=CASE WHEN d.first_user=?1 THEN d.second_user ELSE d.first_user END
          LEFT JOIN reads rd ON rd.room_id=r.id AND rd.user_id=?1
+         LEFT JOIN messages lm ON lm.id=(SELECT MAX(id) FROM messages WHERE room_id=r.id AND content IS NOT NULL)
+         LEFT JOIN message_files lf ON lf.message_id=lm.id
+         LEFT JOIN public_users lu ON lu.id=lm.user_id
          WHERE me.user_id IS NOT NULL OR d.room_id IS NOT NULL ORDER BY r.id",
     )?;
     let rows = statement.query_map([user], |r| {
+        let unread_count: i64 = r.get(4)?;
+        let last = match r.get::<_, Option<String>>(9)? {
+            None => None,
+            Some(content) => {
+                let file: Option<String> = r.get(10)?;
+                let voice = r.get::<_, Option<i64>>(11)?.is_some();
+                let (kind, text) = match (&file, voice, content.is_empty()) {
+                    (Some(_), true, _) => ("voice", String::new()),
+                    (Some(name), false, true) => ("file", name.clone()),
+                    (Some(_), false, false) => ("file", content.chars().take(120).collect()),
+                    _ => ("text", content.chars().take(120).collect()),
+                };
+                Some(LastMessage {
+                    text,
+                    kind,
+                    created: r.get(12)?,
+                    mine: r.get::<_, i64>(13)? == user,
+                    author: r.get(14)?,
+                })
+            }
+        };
         Ok(Room {
             id: r.get(0)?,
             space_id: r.get(1)?,
             name: r.get(2)?,
             topic: r.get(3)?,
-            unread: r.get(4)?,
-            peer_id: r.get(5)?,
-            peer_avatar: r.get(6)?,
-            voice: r.get(7)?,
+            unread: unread_count > 0,
+            unread_count,
+            mentions: r.get(5)?,
+            last,
+            peer_id: r.get(6)?,
+            peer_avatar: r.get(7)?,
+            voice: r.get(8)?,
             voice_users: Vec::new(),
         })
     })?;
@@ -366,12 +435,13 @@ pub struct Send {
     pub nonce: String,
     pub reply_to: Option<i64>,
     pub file: Option<MessageFile>,
+    pub forwarded: Option<String>,
 }
 
 pub fn send(db: &mut Connection, room: i64, user: i64, input: Send, now: i64) -> Result<Message> {
     let tx = db.transaction()?;
     room_access(&tx, room, user)?;
-    let fingerprint = match &input.file {
+    let base = match &input.file {
         Some(file) => digest(&format!(
             "attachment\n{:?}\n{:?}\n{:?}\n{:x}",
             input.reply_to,
@@ -380,6 +450,10 @@ pub fn send(db: &mut Connection, room: i64, user: i64, input: Send, now: i64) ->
             Sha256::digest(&file.data)
         )),
         None => digest(&format!("{:?}\n{}", input.reply_to, input.content)),
+    };
+    let fingerprint = match &input.forwarded {
+        Some(origin) => digest(&format!("{base}\nforwarded\n{origin}")),
+        None => base,
     };
     if let Some((id, previous)) = tx
         .query_row(
@@ -406,8 +480,8 @@ pub fn send(db: &mut Connection, room: i64, user: i64, input: Send, now: i64) ->
         }
     }
     let id: i64 = tx.query_row(
-        "INSERT INTO messages(room_id,user_id,nonce,content,reply_to,created,send_digest)
-         VALUES (?,?,?,?,?,?,?) RETURNING id",
+        "INSERT INTO messages(room_id,user_id,nonce,content,reply_to,created,send_digest,forwarded)
+         VALUES (?,?,?,?,?,?,?,?) RETURNING id",
         params![
             room,
             user,
@@ -415,16 +489,18 @@ pub fn send(db: &mut Connection, room: i64, user: i64, input: Send, now: i64) ->
             input.content,
             input.reply_to,
             now,
-            fingerprint
+            fingerprint,
+            input.forwarded
         ],
         |r| r.get(0),
     )?;
     if let Some(file) = input.file {
         tx.execute(
-            "INSERT INTO message_files (message_id,name,image_type,data) VALUES (?,?,?,?)",
-            params![id, file.name, file.image_type, file.data],
+            "INSERT INTO message_files (message_id,name,image_type,data,voice_seconds) VALUES (?,?,?,?,?)",
+            params![id, file.name, file.image_type, file.data, file.voice_seconds],
         )?;
     }
+    set_mentions(&tx, room, id, &input.content)?;
     event(&tx, room, id)?;
     let result = message(&tx, user, id)?;
     tx.commit()?;
@@ -434,10 +510,10 @@ pub fn send(db: &mut Connection, room: i64, user: i64, input: Send, now: i64) ->
 pub fn message_file(db: &Connection, room: i64, user: i64, id: i64) -> Result<MessageFile> {
     room_access(db, room, user)?;
     db.query_row(
-        "SELECT f.name,f.image_type,f.data FROM message_files f JOIN messages m ON m.id=f.message_id
+        "SELECT f.name,f.image_type,f.data,f.voice_seconds FROM message_files f JOIN messages m ON m.id=f.message_id
          WHERE m.room_id=? AND m.id=? AND m.content IS NOT NULL",
         params![room, id],
-        |r| Ok(MessageFile { name: r.get(0)?, image_type: r.get(1)?, data: r.get(2)? }),
+        |r| Ok(MessageFile { name: r.get(0)?, image_type: r.get(1)?, data: r.get(2)?, voice_seconds: r.get(3)? }),
     )
     .optional()?
     .ok_or(Error::not_found("File not found."))
@@ -446,7 +522,8 @@ pub fn message_file(db: &Connection, room: i64, user: i64, id: i64) -> Result<Me
 pub enum Change {
     Edit(String),
     Delete,
-    Like(bool),
+    React(String, bool),
+    Pin(bool),
 }
 
 pub fn change(
@@ -472,10 +549,13 @@ pub fn change(
             if author != user {
                 return Err(Error::forbidden("Only the author can edit this message."));
             }
-            tx.execute(
+            let changed = tx.execute(
                 "UPDATE messages SET content=?,edited=? WHERE id=?",
                 params![content, now, id],
-            )?
+            )?;
+            tx.execute("DELETE FROM mentions WHERE message_id=?", [id])?;
+            set_mentions(&tx, room, id, &content)?;
+            changed
         }
         Change::Delete => {
             if author != user {
@@ -486,25 +566,157 @@ pub fn change(
                 )?;
             }
             tx.execute("DELETE FROM reactions WHERE message_id=?", [id])?;
+            tx.execute("DELETE FROM pins WHERE message_id=?", [id])?;
+            tx.execute("DELETE FROM mentions WHERE message_id=?", [id])?;
             tx.execute("DELETE FROM message_files WHERE message_id=?", [id])?;
             tx.execute(
                 "UPDATE messages SET content=NULL,edited=? WHERE id=?",
                 params![now, id],
             )?
         }
-        Change::Like(true) => tx.execute(
-            "INSERT OR IGNORE INTO reactions VALUES (?,?)",
-            params![id, user],
-        )?,
-        Change::Like(false) => tx.execute(
-            "DELETE FROM reactions WHERE message_id=? AND user_id=?",
-            params![id, user],
-        )?,
+        Change::React(emoji, on) => {
+            if !REACTIONS.contains(&emoji.as_str()) {
+                return Err(Error::bad("Choose one of the available reactions."));
+            }
+            if on {
+                tx.execute(
+                    "INSERT OR IGNORE INTO reactions(message_id,user_id,emoji) VALUES (?,?,?)",
+                    params![id, user, emoji],
+                )?
+            } else {
+                tx.execute(
+                    "DELETE FROM reactions WHERE message_id=? AND user_id=? AND emoji=?",
+                    params![id, user, emoji],
+                )?
+            }
+        }
+        Change::Pin(true) => {
+            if let Some(space) = space {
+                manager(&tx, space, user)?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO pins VALUES (?,?,?,?)",
+                params![id, room, user, now],
+            )?
+        }
+        Change::Pin(false) => {
+            if let Some(space) = space {
+                manager(&tx, space, user)?;
+            }
+            tx.execute("DELETE FROM pins WHERE message_id=?", [id])?
+        }
     };
     if changed > 0 {
         event(&tx, room, id)?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+fn set_mentions(tx: &Transaction<'_>, room: i64, id: i64, content: &str) -> Result<()> {
+    let bytes = content.as_bytes();
+    let mut seen: Vec<String> = Vec::new();
+    for (at, _) in content.match_indices('@') {
+        if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_') {
+            continue;
+        }
+        let handle: String = content[at + 1..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if (3..=24).contains(&handle.len()) && !seen.contains(&handle) && seen.len() < 20 {
+            tx.execute(
+                "INSERT OR IGNORE INTO mentions(message_id,user_id)
+                 SELECT ?1,u.id FROM users u JOIN rooms r ON r.id=?2 WHERE u.handle=?3 AND (
+                   EXISTS(SELECT 1 FROM members WHERE space_id=r.space_id AND user_id=u.id)
+                   OR EXISTS(SELECT 1 FROM direct WHERE room_id=r.id AND u.id IN (first_user,second_user)))",
+                params![id, room, handle],
+            )?;
+            seen.push(handle);
+        }
+    }
+    Ok(())
+}
+
+pub fn forward(
+    db: &mut Connection,
+    room: i64,
+    user: i64,
+    from_room: i64,
+    id: i64,
+    nonce: String,
+    now: i64,
+) -> Result<Message> {
+    let (origin, content, file) = {
+        room_access(db, from_room, user)?;
+        let (author, content): (String, String) = db
+            .query_row(
+                "SELECT COALESCE(m.forwarded,u.name),m.content FROM messages m JOIN users u ON u.id=m.user_id
+                 WHERE m.room_id=? AND m.id=? AND m.content IS NOT NULL",
+                params![from_room, id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or(Error::not_found("Message not found."))?;
+        let file = message_file(db, from_room, user, id).ok();
+        (author, content, file)
+    };
+    send(
+        db,
+        room,
+        user,
+        Send {
+            content,
+            nonce,
+            reply_to: None,
+            file,
+            forwarded: Some(origin),
+        },
+        now,
+    )
+}
+
+pub fn pins(db: &Connection, room: i64, user: i64) -> Result<Vec<Message>> {
+    room_access(db, room, user)?;
+    let mut statement = db.prepare(&format!(
+        "{MESSAGE_QUERY} JOIN pins p ON p.message_id=m.id WHERE m.room_id=?2 AND m.content IS NOT NULL
+         ORDER BY p.created DESC,m.id DESC LIMIT 50"
+    ))?;
+    let rows = statement.query_map(params![user, room], Message::from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Brings databases created by older versions up to the current schema.
+pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
+    let columns = |table: &str| -> rusqlite::Result<Vec<String>> {
+        db.prepare("SELECT name FROM pragma_table_info(?)")?
+            .query_map([table], |r| r.get(0))?
+            .collect()
+    };
+    let add = |table: &str, column: &str, definition: &str| -> rusqlite::Result<()> {
+        let existing = columns(table)?;
+        if !existing.is_empty() && !existing.iter().any(|name| name == column) {
+            db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?;
+        }
+        Ok(())
+    };
+    add("messages", "forwarded", "TEXT")?;
+    add("message_files", "voice_seconds", "INTEGER")?;
+    let old_reactions = {
+        let existing = columns("reactions")?;
+        !existing.is_empty() && !existing.iter().any(|name| name == "emoji")
+    };
+    if old_reactions {
+        db.execute_batch("ALTER TABLE reactions RENAME TO reactions_old")?;
+    }
+    db.execute_batch(include_str!("schema.sql"))?;
+    if old_reactions {
+        db.execute_batch(
+            "INSERT INTO reactions(message_id,user_id,emoji) SELECT message_id,user_id,'❤️' FROM reactions_old;
+             DROP TABLE reactions_old;",
+        )?;
+    }
     Ok(())
 }
 
@@ -538,7 +750,7 @@ mod tests {
     #[test]
     fn retry_replay_and_revocation() {
         let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch(include_str!("schema.sql")).unwrap();
+        migrate(&db).unwrap();
         db.execute_batch(
             "
             INSERT INTO users VALUES (1,'one','One',''),(2,'two','Two',''),(3,'three','Three','');
@@ -553,6 +765,7 @@ mod tests {
             nonce: "example".into(),
             reply_to: None,
             file: None,
+            forwarded: None,
         };
         let first = send(&mut db, 1, 1, input("Hello"), 10).unwrap();
         let retry = send(&mut db, 1, 1, input("Hello"), 11).unwrap();
@@ -561,16 +774,114 @@ mod tests {
         assert_eq!(updates(&db, 1, 2, 0).unwrap().revision, 1);
         assert!(snapshot(&db, 1, 3, None).is_err());
         change(&mut db, 1, 1, first.id, Change::Edit("Edited".into()), 12).unwrap();
-        change(&mut db, 1, 2, first.id, Change::Like(true), 13).unwrap();
+        change(&mut db, 1, 2, first.id, Change::React("❤️".into(), true), 13).unwrap();
         let replay = updates(&db, 1, 2, 1).unwrap();
         assert_eq!(replay.revision, 3);
         assert_eq!(replay.messages[0].content.as_deref(), Some("Edited"));
-        assert!(replay.messages[0].liked);
+        assert!(replay.messages[0].reactions[0].mine);
         change(&mut db, 1, 1, first.id, Change::Delete, 14).unwrap();
         assert_eq!(updates(&db, 1, 2, 3).unwrap().messages[0].content, None);
         db.execute("DELETE FROM members WHERE user_id=2", [])
             .unwrap();
         assert!(updates(&db, 1, 2, 3).is_err());
         assert!(search(&db, 1, 2, "Edited").is_err());
+    }
+
+    fn fresh() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db.execute_batch(
+            "
+            INSERT INTO users VALUES (1,'one','One',''),(2,'two','Two',''),(3,'three','Three','');
+            INSERT INTO spaces VALUES (1,'Studio');
+            INSERT INTO members VALUES (1,1,'owner'),(1,2,'member');
+            INSERT INTO rooms(id,space_id,name) VALUES (1,1,'general'),(2,1,'random'),(3,NULL,'dm');
+            INSERT INTO direct VALUES (1,3,3);
+        ",
+        )
+        .unwrap();
+        db
+    }
+
+    fn plain(content: &str, nonce: &str) -> Send {
+        Send {
+            content: content.into(),
+            nonce: nonce.into(),
+            reply_to: None,
+            file: None,
+            forwarded: None,
+        }
+    }
+
+    #[test]
+    fn reactions_pins_and_mentions() {
+        let mut db = fresh();
+        let m = send(&mut db, 1, 1, plain("hi @two and @three and @nobody", "a"), 10).unwrap();
+        assert_eq!(m.mentions, vec!["two"]);
+        change(&mut db, 1, 2, m.id, Change::React("🔥".into(), true), 11).unwrap();
+        change(&mut db, 1, 2, m.id, Change::React("👍".into(), true), 12).unwrap();
+        change(&mut db, 1, 1, m.id, Change::React("🔥".into(), true), 13).unwrap();
+        assert!(change(&mut db, 1, 2, m.id, Change::React("x".into(), true), 14).is_err());
+        let seen = message(&db, 1, m.id).unwrap();
+        assert_eq!(seen.reactions.len(), 2);
+        assert_eq!((seen.reactions[0].emoji.as_str(), seen.reactions[0].count, seen.reactions[0].mine), ("🔥", 2, true));
+        change(&mut db, 1, 1, m.id, Change::React("🔥".into(), false), 15).unwrap();
+        assert_eq!(message(&db, 1, m.id).unwrap().reactions[0].count, 1);
+        assert!(change(&mut db, 1, 2, m.id, Change::Pin(true), 16).is_err());
+        change(&mut db, 1, 1, m.id, Change::Pin(true), 16).unwrap();
+        assert_eq!(pins(&db, 1, 2).unwrap().len(), 1);
+        assert!(message(&db, 2, m.id).unwrap().pinned);
+        let rooms = rooms(&db, 2).unwrap();
+        let general = rooms.iter().find(|r| r.id == 1).unwrap();
+        assert_eq!((general.unread_count, general.mentions), (1, 1));
+        assert_eq!(general.last.as_ref().unwrap().kind, "text");
+        change(&mut db, 1, 1, m.id, Change::Edit("no mention".into()), 17).unwrap();
+        assert!(message(&db, 1, m.id).unwrap().mentions.is_empty());
+        change(&mut db, 1, 1, m.id, Change::Delete, 18).unwrap();
+        assert!(pins(&db, 1, 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn forwarding_copies_files_and_checks_both_rooms() {
+        let mut db = fresh();
+        let mut original = plain("look", "b");
+        original.file = Some(MessageFile {
+            name: "v.webm".into(),
+            image_type: None,
+            data: vec![1, 2, 3],
+            voice_seconds: Some(4),
+        });
+        let m = send(&mut db, 1, 1, original, 10).unwrap();
+        let nonce = "n".repeat(8);
+        let copy = forward(&mut db, 2, 2, 1, m.id, nonce.clone(), 11).unwrap();
+        assert_eq!(copy.forwarded.as_deref(), Some("One"));
+        assert_eq!(copy.file.as_ref().unwrap().voice_seconds, Some(4));
+        assert_eq!(forward(&mut db, 2, 2, 1, m.id, nonce.clone(), 12).unwrap().id, copy.id);
+        assert!(forward(&mut db, 3, 2, 1, m.id, "x".into(), 12).is_err());
+        assert!(forward(&mut db, 2, 3, 1, m.id, "y".into(), 12).is_err());
+        let again = forward(&mut db, 3, 1, 2, copy.id, "z".into(), 13).unwrap();
+        assert_eq!(again.forwarded.as_deref(), Some("One"));
+    }
+
+    #[test]
+    fn migrates_old_databases() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("legacy_schema.sql")).unwrap();
+        db.execute_batch(
+            "
+            INSERT INTO users VALUES (1,'one','One',''),(2,'two','Two','');
+            INSERT INTO rooms(id,name) VALUES (1,'dm');
+            INSERT INTO direct VALUES (1,2,1);
+            INSERT INTO messages(id,room_id,user_id,nonce,content,created,send_digest) VALUES (1,1,1,'n','old',1,'d');
+            INSERT INTO reactions VALUES (1,2);
+        ",
+        )
+        .unwrap();
+        migrate(&db).unwrap();
+        migrate(&db).unwrap();
+        let m = message(&db, 1, 1).unwrap();
+        assert_eq!(m.reactions[0].emoji, "❤️");
+        assert!(m.reactions[0].mine == false && m.reactions[0].count == 1);
+        assert!(message(&db, 2, 1).unwrap().reactions[0].mine);
     }
 }

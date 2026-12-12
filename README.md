@@ -29,7 +29,9 @@ The APK is a client for a [shared Cyrus instance](#share-an-instance). The phone
 
 - Create communities and rooms, manage invitations, and assign owner, moderator, and member permissions. The creator owns the community.
 - Exchange private direct messages with another Cyrus handle on the same instance.
-- Send, reply to, edit, delete, and react to messages. Search the current conversation and load older messages.
+- Send, reply to, edit, delete, forward, and pin messages. React with one of 12 emoji, and add several different reactions to one message. Search the current conversation and load older messages.
+- The direct message list works like Telegram: each chat shows the last message and its time, sorts by recent activity, and shows an unread count. Rooms show an unread count and a red badge when someone mentioned you.
+- Type `@handle` to mention a community member; the composer suggests members as you type. See "Name is typing…" while someone writes, and record voice messages (up to 10 minutes) with the microphone button.
 - Catch up after a connection drops. The client resumes from a room revision or loads a snapshot when the revision has expired.
 - Review community access from the room details and export a community's roster, room structure, and visible message history as JSON.
 - Open profiles from chat and members. Customize a standard profile with an avatar and bio, or use Enhanced for a banner, palette, frame, and profile effect.

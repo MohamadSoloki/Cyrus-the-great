@@ -381,7 +381,7 @@ async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: 
                 let recheck = match changed {
                     Ok(Signal::Space(id)) => id == space,
                     Ok(Signal::User(id)) => id == user_id,
-                    Ok(Signal::Room(_)) => false,
+                    Ok(Signal::Room(_) | Signal::Typing(_)) => false,
                     Err(broadcast::error::RecvError::Lagged(_)) => true,
                     Err(broadcast::error::RecvError::Closed) => break,
                 };

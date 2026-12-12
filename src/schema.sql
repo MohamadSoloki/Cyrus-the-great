@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS messages (
     created INTEGER NOT NULL,
     edited INTEGER,
     send_digest TEXT NOT NULL,
+    forwarded TEXT,
     UNIQUE(room_id, user_id, nonce)
 );
 CREATE INDEX IF NOT EXISTS message_history ON messages(room_id, id DESC);
@@ -77,13 +78,28 @@ CREATE TABLE IF NOT EXISTS message_files (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     image_type TEXT,
-    data BLOB NOT NULL
+    data BLOB NOT NULL,
+    voice_seconds INTEGER
 );
 CREATE TABLE IF NOT EXISTS reactions (
     message_id INTEGER NOT NULL REFERENCES messages(id),
     user_id INTEGER NOT NULL REFERENCES users(id),
+    emoji TEXT NOT NULL,
+    PRIMARY KEY (message_id, user_id, emoji)
+);
+CREATE TABLE IF NOT EXISTS pins (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id),
+    room_id INTEGER NOT NULL REFERENCES rooms(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS room_pins ON pins(room_id, created DESC);
+CREATE TABLE IF NOT EXISTS mentions (
+    message_id INTEGER NOT NULL REFERENCES messages(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
     PRIMARY KEY (message_id, user_id)
 );
+CREATE INDEX IF NOT EXISTS user_mentions ON mentions(user_id, message_id);
 CREATE TABLE IF NOT EXISTS room_events (
     room_id INTEGER NOT NULL REFERENCES rooms(id),
     revision INTEGER NOT NULL,

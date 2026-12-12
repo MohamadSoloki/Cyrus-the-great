@@ -10,6 +10,7 @@
   <script src="/experience.js" defer></script>
   <script src="/voice.js" defer></script>
   <script src="/outbox.js" defer></script>
+  <script src="/chat.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -101,6 +102,9 @@
               <button id="details-button" class="icon-button" type="button" aria-expanded="true" aria-controls="details" aria-label="Conversation details" title="Conversation details" data-icon="panel"></button>
             </div>
           </header>
+          <div id="pin-bar" class="pin-bar" hidden>
+            <button type="button" id="pin-jump" class="pin-jump" aria-label="Go to pinned message"><span data-icon="pin"></span><span class="pin-text"><span class="pin-title" id="pin-title"></span><span class="pin-preview" id="pin-preview"></span></span></button>
+          </div>
           <section id="voice-stage" class="voice-stage" aria-label="Voice room" hidden>
             <div id="voice-join" class="voice-join">
               <span class="voice-symbol" data-icon="speaker"></span>
@@ -142,6 +146,8 @@
             </div>
           </div>
           <div class="composer-wrap">
+            <div id="typing-note" class="typing-note" role="status"></div>
+            <div id="mention-menu" class="mention-menu" role="listbox" aria-label="Mention a member" hidden></div>
             <form id="composer" class="composer">
               <div id="attachment-draft" class="composer-context" hidden>
                 <span id="attachment-draft-name"></span>
@@ -155,9 +161,15 @@
                 <button class="small-icon" type="button" data-format="quote" aria-label="Quote" title="Quote">❞</button>
                 <button class="small-icon" type="button" data-format="spoiler" aria-label="Spoiler" title="Spoiler" data-icon="eye"></button>
               </div>
+              <div id="recording" class="recording" hidden>
+                <span class="rec-dot"></span><span id="recording-time">0:00</span><span class="rec-label">Recording…</span>
+                <button type="button" class="secondary" id="recording-cancel">Cancel</button>
+                <button type="button" class="primary" id="recording-send">Send<span data-icon="send"></span></button>
+              </div>
               <div class="composer-entry">
                 <input type="file" id="attachment-input" hidden>
                 <button id="attach-button" class="icon-button" type="button" aria-label="Attach a file" title="Attach a file" data-icon="clip"></button>
+                <button id="record-button" class="icon-button" type="button" aria-label="Record a voice message" title="Record a voice message" data-icon="mic"></button>
                 <button id="format-toggle" class="icon-button" type="button" aria-label="Show formatting" aria-controls="formatting" aria-expanded="false" title="Formatting" data-icon="type"></button>
                 <label class="sr-only" for="compose-text">Message</label>
                 <textarea id="compose-text" name="message" dir="auto" rows="1" maxlength="4000" placeholder="Write a message…"></textarea>
