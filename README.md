@@ -62,6 +62,7 @@ The palette catalog uses original Cyrus colors and names. REA inspection of Disc
 
 1. In a community, select **Create room** and set **Room type** to **Voice**. Open the room and choose **Join voice** or **Join muted**.
 2. Select a stream quality from 720p at 30 fps through **4K at 60 fps**. Click **Share screen** and choose the screen, application, or tab in your browser. Enable source audio in the browser picker if it is available.
+   Cyrus prefers H.264 when this device reports a hardware video encoder, so the graphics card does the encoding instead of the CPU. While you share, a line under the call controls shows your resolution, frame rate, codec, whether a graphics card or the CPU encodes, and whether the CPU or network is limiting quality.
 3. Use the camera, microphone, and deafen controls independently. Use the sidebar voice controls to return to the call or disconnect while viewing another room.
 
 Each room supports four connected participants. WebRTC adapts quality to the display source, browser, available encoder, and network. The selected resolution and frame rate are requests, and the sender's live preview shows its capture resolution. Voice and media use a secure browser context on localhost or HTTPS.

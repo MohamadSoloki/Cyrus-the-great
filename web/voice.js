@@ -153,6 +153,76 @@ function initVoice() {
   });
   window.addEventListener("blur", () => { if (voiceCall) setPushToTalk(voiceCall, false); });
   setInterval(paintSpeaking, 100);
+  setInterval(paintShareStats, 2000);
+}
+
+// H.264 is the codec graphics cards encode, so prefer it when this device reports hardware support.
+// Software H.264 is no cheaper than VP8, so without it the browser's default order stays.
+let hardwareH264 = null;
+
+function hasHardwareH264() {
+  hardwareH264 ??= (async () => {
+    try {
+      const info = await navigator.mediaCapabilities.encodingInfo({
+        type: "webrtc",
+        video: { contentType: "video/H264;profile-level-id=42e01f;packetization-mode=1", width: 1920, height: 1080, bitrate: 9_000_000, framerate: 60 },
+      });
+      return Boolean(info.supported && info.powerEfficient);
+    } catch { return false; }
+  })();
+  return hardwareH264;
+}
+
+async function preferVideoCodecs(pc) {
+  if (!window.RTCRtpReceiver?.getCapabilities || !(await hasHardwareH264())) return;
+  const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs ?? [];
+  const h264 = codecs.filter(codec => codec.mimeType === "video/H264");
+  if (!h264.length) return;
+  const order = [...h264, ...codecs.filter(codec => codec.mimeType !== "video/H264")];
+  for (const lane of pc.getTransceivers()) {
+    if (lane.receiver.track.kind !== "video") continue;
+    try { lane.setCodecPreferences(order); } catch { /* The default order still works. */ }
+  }
+}
+
+// Reads what the browser really does with the shared screen: codec, encoder type and what limits quality.
+async function shareStats(call) {
+  const screen = mediaSlots.indexOf("screen");
+  let summary = null;
+  for (const peer of call.peers.values()) {
+    const lane = peer.pc.getTransceivers()[screen];
+    if (!lane?.sender.track) continue;
+    const report = await peer.pc.getStats(lane.sender.track).catch(() => null);
+    if (!report) continue;
+    for (const entry of report.values()) {
+      if (entry.type !== "outbound-rtp" || !entry.frameWidth) continue;
+      const hardware = entry.powerEfficientEncoder ?? !/openh264|libvpx|libaom|dav1d|simulcast/i.test(entry.encoderImplementation || "software");
+      const limit = entry.qualityLimitationReason && entry.qualityLimitationReason !== "none" ? entry.qualityLimitationReason : "";
+      const codec = (report.get(entry.codecId)?.mimeType || "video").replace("video/", "");
+      const next = { width: entry.frameWidth, height: entry.frameHeight, fps: Math.round(entry.framesPerSecond || 0), codec, hardware, limit };
+      // Report the viewer who costs the most: a CPU limit first, then a network limit.
+      const weight = { cpu: 2, bandwidth: 1, "": 0 }[limit] ?? 0;
+      if (!summary || weight > summary.weight) summary = { ...next, weight };
+    }
+  }
+  return summary;
+}
+
+let sharePolling = false;
+
+async function paintShareStats() {
+  const line = $("voice-stats");
+  const call = voiceCall;
+  if (!call?.tracks.screen) { line.textContent = ""; return; }
+  if (sharePolling) return;
+  sharePolling = true;
+  try {
+    const stats = await shareStats(call);
+    if (voiceCall !== call) return;
+    if (!stats) { line.textContent = ""; return; }
+    const reason = { cpu: " · CPU is limiting quality, lower the stream quality", bandwidth: " · network is limiting quality" }[stats.limit] ?? "";
+    line.textContent = `Your screen: ${stats.width}×${stats.height} · ${stats.fps} fps · ${stats.codec} · ${stats.hardware ? "graphics card encoder" : "CPU encoder"}${reason}`;
+  } finally { sharePolling = false; }
 }
 
 function joinVoice(muted) {
@@ -315,6 +385,7 @@ function createVoicePeer(call, member) {
     for (const slot of mediaSlots) {
       pc.addTransceiver(slot === "mic" || slot === "screen_audio" ? "audio" : "video", { direction:"sendrecv" });
     }
+    await preferVideoCodecs(pc);
     await replaceVoiceTracks(call, peer);
     await offerVoice(call, peer);
   });
@@ -363,6 +434,7 @@ async function readRtc(call, peer, data) {
     const lanes = pc.getTransceivers();
     if (lanes.length !== mediaSlots.length) throw new Error("Unexpected media layout");
     for (const lane of lanes) lane.direction = "sendrecv";
+    await preferVideoCodecs(pc);
     await replaceVoiceTracks(call, peer);
     await pc.setLocalDescription(await pc.createAnswer());
     relay(call, peer, { kind:"answer", sdp:pc.localDescription.sdp });
