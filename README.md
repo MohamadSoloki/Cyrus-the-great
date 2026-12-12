@@ -56,11 +56,20 @@ The palette catalog uses original Cyrus colors and names. REA inspection of Disc
 
 Each room supports four connected participants. WebRTC adapts quality to the display source, browser, available encoder, and network. The selected resolution and frame rate are requests, and the sender's live preview shows its capture resolution. Voice and media use a secure browser context on localhost or HTTPS.
 
-Cyrus defaults to STUN discovery. For people connecting across restrictive networks, configure a TURN service and set `CYRUS_ICE_SERVERS` on the Cyrus host. The server sends these ICE entries to authorized call participants. Use credentials intended for those participants and rotate them as needed. For a local-only installation, set the value to `[]` to omit public discovery.
+Cyrus defaults to public STUN discovery (Google and Cloudflare). STUN alone cannot connect people behind strict or carrier-grade NAT, so for calls over the internet run a TURN relay such as [coturn](https://github.com/coturn/coturn). The Persian guide in [docs/turn-server.fa.md](docs/turn-server.fa.md) walks through it.
+
+Set these on the machine that runs Cyrus. Cyrus then gives each call participant their own TURN credentials that expire after 24 hours; the shared secret never leaves the server. Use `use-auth-secret` and the same `static-auth-secret` in the coturn configuration.
+
+```powershell
+$env:CYRUS_TURN_URLS = 'turn:turn.example.net:3478,turns:turn.example.net:443?transport=tcp'
+$env:CYRUS_TURN_SECRET = 'a-long-random-secret-shared-with-coturn'
+.\cyrus.exe --no-open
+```
+
+To use fixed credentials or other STUN servers instead, set `CYRUS_ICE_SERVERS` to a JSON list; for a local-only installation set it to `[]` to omit public discovery. If a call cannot connect and no TURN relay is configured, the participant tile says so.
 
 ```powershell
 $env:CYRUS_ICE_SERVERS = '[{"urls":["stun:stun.l.google.com:19302"]},{"urls":["turns:turn.example.net:5349"],"username":"voice-user","credential":"turn-credential"}]'
-.\cyrus.exe --no-open
 ```
 
 The Rust service authorizes room membership and relays WebRTC signaling. Browsers send encrypted media directly or through TURN. The packaged Discord manifest inspected using REA lists a separate voice module. Discord’s public engineering write-up describes a dedicated forwarding service for its large-scale calls. [Discord voice engineering](https://discord.com/blog/how-discord-handles-two-and-half-million-concurrent-voice-users-using-webrtc) · [Discord screen sharing](https://support.discord.com/hc/en-us/articles/360040816151-Go-Live-and-Screen-Share) · [WebRTC TURN setup](https://webrtc.org/getting-started/turn-server)

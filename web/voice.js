@@ -712,7 +712,7 @@ function paintVoice() {
     const {user,media} = peer.member;
     const state = peer.pc.connectionState;
     show({key:`${peer.member.id}:camera`,title:user.name,user,screen:false,peer,stream:media.camera ? peer.received.camera || null : null,
-      state, caption:peer.problem ? "Connection failed · try rejoining" : state !== "connected" ? "Connecting" : media.deaf ? "Deafened" : media.mic ? "Voice" : "Muted"});
+      state, caption:peer.problem ? (call.iceServers.some(server => server.urls.some(url => /^turns?:/.test(url))) ? "Connection failed · try rejoining" : "Connection failed · this server has no TURN relay") : state !== "connected" ? "Connecting" : media.deaf ? "Deafened" : media.mic ? "Voice" : "Muted"});
   }
   for (const [key,tile] of voiceTiles) {
     if (!keys.has(key)) { tile.video.srcObject = null; tile.container.remove(); voiceTiles.delete(key); }

@@ -290,6 +290,26 @@ HRESULT connect_webview(const std::shared_ptr<Session> &session, ICoreWebView2Co
         }).Get(), &external_link);
     if (FAILED(result)) return session->fail(result);
 
+    // Allow the microphone and camera only for Cyrus itself; deny every permission request from anything else.
+    EventRegistrationToken permission{};
+    result = webview->add_PermissionRequested(Callback<ICoreWebView2PermissionRequestedEventHandler>(
+        [weak](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *args) -> HRESULT {
+            auto state = weak.lock();
+            LPWSTR uri = nullptr;
+            args->get_Uri(&uri);
+            const bool local = state && uri && state->is_local(uri);
+            CoTaskMemFree(uri);
+            COREWEBVIEW2_PERMISSION_KIND kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+            args->get_PermissionKind(&kind);
+            if (!local) {
+                args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+            } else if (kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE || kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA) {
+                args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+            }
+            return S_OK;
+        }).Get(), &permission);
+    if (FAILED(result)) return session->fail(result);
+
     EventRegistrationToken completed{};
     result = webview->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>(
         [weak](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
