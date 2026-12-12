@@ -4,9 +4,10 @@ Cyrus is a standalone community messenger. The Windows application opens its own
 
 ## Run on Windows
 
-1. Extract the Windows x64 ZIP to a folder.
-2. Double-click `cyrus.exe` to open the Cyrus window. Windows uses [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download) to display the interface inside the application.
-3. Sign in with an existing account or create one. Use **Create invitation** in room details to invite another account on the same Cyrus instance. To try it locally with a second account, open [127.0.0.1:8787](http://127.0.0.1:8787) in a browser while Cyrus is running.
+1. Download `Cyrus-X.Y.Z-Setup.exe` from the latest release and run it. It installs for your account without an administrator prompt and adds Start menu and desktop shortcuts. Uninstall it from Windows Settings → Apps; your chats stay in `%LOCALAPPDATA%\Cyrus`.
+2. Open Cyrus from the shortcut. Prefer a portable copy? Extract the Windows x64 ZIP and double-click `cyrus.exe` instead.
+3. Cyrus opens its window. Windows uses [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download) to display the interface inside the application.
+4. Sign in with an existing account or create one. Use **Create invitation** in room details to invite another account on the same Cyrus instance. To try it locally with a second account, open [127.0.0.1:8787](http://127.0.0.1:8787) in a browser while Cyrus is running.
 
 Closing the Cyrus window stops the local service. On Windows, the default database is `%LOCALAPPDATA%\Cyrus\cyrus.sqlite3`. When upgrading from the browser-based version, close the old console first and sign in once in the new window. Your existing account and chats use the same local database. Back up the data directory with Cyrus stopped. The Windows executable is unsigned.
 

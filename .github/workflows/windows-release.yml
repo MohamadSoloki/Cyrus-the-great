@@ -77,6 +77,7 @@ jobs:
           $env:CYRUS_WEBVIEW2_SDK = & .\scripts\get-webview2-sdk.ps1 -Destination (Join-Path $PWD 'target/webview2')
           cargo test --locked
           if ($LASTEXITCODE -ne 0) { throw 'Cyrus tests failed.' }
+          if (!(Get-Command iscc -ErrorAction SilentlyContinue) -and !(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress; if ($LASTEXITCODE -ne 0) { throw 'Could not install Inno Setup.' } }
           .\scripts\package-windows.ps1
 
       - name: Attach the verified Windows package to an existing release
@@ -85,10 +86,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WINDOWS_ASSET: ${{ steps.release.outputs.asset }}
+          VERSION: ${{ steps.release.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $path = (Get-Item -LiteralPath (Join-Path 'dist' $env:WINDOWS_ASSET)).FullName
-          gh release upload $env:RELEASE_TAG $path --repo $env:GITHUB_REPOSITORY
+          $setup = (Get-Item -LiteralPath (Join-Path 'dist' "Cyrus-$env:VERSION-Setup.exe")).FullName
+          gh release upload $env:RELEASE_TAG $path $setup --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw 'Could not attach the Windows ZIP.' }
 
       - name: Publish the tested Windows release
@@ -114,5 +117,6 @@ jobs:
             gh api --method POST "repos/$env:GITHUB_REPOSITORY/git/refs" -f "ref=$tagRef" -f "sha=$env:GITHUB_SHA" --silent
             if ($LASTEXITCODE -ne 0) { throw 'Could not create the release tag.' }
           }
-          gh release create $env:RELEASE_TAG $path --repo $env:GITHUB_REPOSITORY --verify-tag --title "Cyrus $env:VERSION" --generate-notes --latest
+          $setup = (Get-Item -LiteralPath (Join-Path 'dist' "Cyrus-$env:VERSION-Setup.exe")).FullName
+          gh release create $env:RELEASE_TAG $path $setup --repo $env:GITHUB_REPOSITORY --verify-tag --title "Cyrus $env:VERSION" --generate-notes --latest
           if ($LASTEXITCODE -ne 0) { throw 'Could not publish the Windows release.' }
