@@ -582,6 +582,8 @@ async function olderMessages(thread) {
   }
 }
 
+let openActions = null; // message whose actions are shown on touch screens
+
 function messageRow(thread, item, grouped) {
   const entry = node("li", grouped ? "message grouped" : "message");
   entry.dataset.id = item.id;
@@ -633,6 +635,14 @@ function messageRow(thread, item, grouped) {
   const portrait = button(`Open profile for ${user.name}`, "message-portrait", () => openProfile(user.id));
   portrait.setAttribute("aria-label", `Open profile for ${user.name}`);
   portrait.replaceChildren(avatar(user.name, user.id, "", user.avatar));
+  if (openActions === item.id) entry.classList.add("actions-open");
+  entry.addEventListener("click", event => {
+    if (!matchMedia("(pointer: coarse)").matches || event.target.closest("button, a, input, textarea, .voice-player")) return;
+    const open = openActions !== item.id;
+    document.querySelectorAll(".message.actions-open").forEach(row => row.classList.remove("actions-open"));
+    openActions = open ? item.id : null;
+    entry.classList.toggle("actions-open", open);
+  });
   entry.append(portrait, body, actions);
   entry.addEventListener("keydown", event => {
     if (event.target !== entry || event.ctrlKey || event.metaKey || event.altKey) return;

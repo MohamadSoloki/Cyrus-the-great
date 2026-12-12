@@ -242,7 +242,10 @@ dialog::backdrop { background: #142a26a0; }
   .composer-note:has(#composer-error:empty) { display: none; }
 }
 @media (pointer: coarse) {
-  .message-actions { position: static; opacity: 1; pointer-events: auto; border: 0; padding: 0; background: transparent; flex-direction: column; }
+  /* On touch, tap a message to show its actions as a floating bar. */
+  .message:hover .message-actions, .message:focus-within .message-actions { opacity: 0; pointer-events: none; }
+  .message.actions-open .message-actions { opacity: 1; pointer-events: auto; top: -22px; box-shadow: 0 4px 16px #0006; }
+  .message-actions .small-icon { width: 40px; height: 40px; }
 }
 
 /* Interaction surfaces and appearance preferences */
