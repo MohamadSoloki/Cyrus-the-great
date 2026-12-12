@@ -17,6 +17,14 @@ Cyrus 0.3.0 and newer check the official GitHub Releases page when you open the 
 
 Install 0.3.0 manually if you are upgrading from 0.2.0 or earlier. Close the older executable before copying in the new one. The in-app installer is available for the local Windows x64 build in a writable folder. Shared server instances use the owner's normal deployment process.
 
+## Run on Linux
+
+1. Download `Cyrus-X.Y.Z-linux-x64.tar.gz` from the latest release, extract it, and run `./install.sh` inside the folder. It installs for your account without root, adds Cyrus to your applications menu, and `./install.sh --uninstall` removes it.
+2. Open Cyrus from the menu or run `cyrus`. With Chrome, Chromium, Edge, or Brave installed, Cyrus opens in its own window without browser tabs, keeps its own browser profile, and stops when you close that window. Otherwise it opens your default browser and keeps running until you press Ctrl+C.
+3. Chats live in `~/.local/share/cyrus` (or `$XDG_DATA_HOME/cyrus`). Back them up with Cyrus stopped. A `data` folder next to where you start Cyrus from, created by earlier versions, is still used if it exists. The binary needs only the standard C library, built against the one on the CI runner (Ubuntu), so very old distributions may need a source build.
+
+On a headless server, run `cyrus --no-open --bind 127.0.0.1:8787 --origin https://your.domain` behind an HTTPS reverse proxy. There is no in-app updater on Linux; download a newer package and run `./install.sh` again.
+
 ## Run on Android
 
 1. Download `Cyrus-X.Y.Z-android.apk` and open it on a device with Android 8.0 or later. If Android asks, allow APK installation from the app that opened the file.

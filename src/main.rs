@@ -283,9 +283,7 @@ struct Settings {
 
 impl Settings {
     fn read() -> std::result::Result<Option<Self>, Box<dyn std::error::Error>> {
-        let data = std::env::var_os("LOCALAPPDATA")
-            .map(|path| PathBuf::from(path).join("Cyrus"))
-            .unwrap_or_else(|| PathBuf::from("data"));
+        let data = default_data_dir();
         let mut settings = Self {
             bind: "127.0.0.1:8787".parse()?,
             origin: None,
@@ -326,6 +324,58 @@ impl Settings {
         }
         Ok(Some(settings))
     }
+}
+
+fn default_data_dir() -> PathBuf {
+    if let Some(path) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(path).join("Cyrus");
+    }
+    // A ./data folder from earlier versions keeps working; new installs use the user's data folder.
+    if cfg!(target_os = "linux") && !PathBuf::from("data/cyrus.sqlite3").exists() {
+        if let Some(path) = std::env::var_os("XDG_DATA_HOME").filter(|path| !path.is_empty()) {
+            return PathBuf::from(path).join("cyrus");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".local/share/cyrus");
+        }
+    }
+    PathBuf::from("data")
+}
+
+/// Opens Cyrus in its own Chromium-family app window and stops the service when that window closes.
+/// Returns false when no such browser is installed.
+#[cfg(target_os = "linux")]
+fn open_app_window(url: &str, data: &std::path::Path, shutdown: Arc<Notify>) -> bool {
+    const BROWSERS: [&str; 6] = [
+        "google-chrome-stable",
+        "google-chrome",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge",
+        "brave-browser",
+    ];
+    // A separate profile keeps this window its own process, so it can be waited on.
+    for browser in BROWSERS {
+        let child = std::process::Command::new(browser)
+            .arg(format!("--app={url}"))
+            .arg(format!("--user-data-dir={}", data.join("browser").display()))
+            .args(["--class=Cyrus", "--no-first-run", "--no-default-browser-check"])
+            .spawn();
+        if let Ok(mut child) = child {
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                let status = child.wait();
+                // A browser that fails at once (no display, say) leaves the service running.
+                if status.is_ok_and(|code| code.success()) || started.elapsed().as_secs() >= 3 {
+                    shutdown.notify_one();
+                } else {
+                    eprintln!("The browser window could not open. Cyrus keeps running at the address above.");
+                }
+            });
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(not(windows))]
@@ -379,7 +429,13 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(not(windows))]
     if show_desktop {
-        open_browser(&app.origin);
+        #[cfg(target_os = "linux")]
+        let windowed = open_app_window(&app.origin, &settings.data, app.shutdown.clone());
+        #[cfg(not(target_os = "linux"))]
+        let windowed = false;
+        if !windowed {
+            open_browser(&app.origin);
+        }
     }
     println!(
         "Cyrus {} is running at {}\nData: {}",
