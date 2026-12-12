@@ -219,7 +219,30 @@ async function queueVoice(state) {
   } catch { toast("Cyrus could not save this voice message on this device."); }
 }
 
-const voiceState = { key: null, audio: null, paint: null };
+const voiceState = { key: null, audio: null, paint: null, url: null };
+
+// Recorded WebM has no duration or seek index, so load it whole and let the browser scan it once.
+async function loadVoice(key, src) {
+  const response = await fetch(src);
+  if (!response.ok) throw new Error("Cyrus could not play this voice message.");
+  const url = URL.createObjectURL(await response.blob());
+  const audio = new Audio(url);
+  await new Promise((resolve, reject) => {
+    audio.addEventListener("loadedmetadata", resolve, { once: true });
+    audio.addEventListener("error", () => reject(new Error("Cyrus could not play this voice message.")), { once: true });
+  });
+  if (audio.duration === Infinity) {
+    await new Promise(resolve => { audio.addEventListener("timeupdate", resolve, { once: true }); audio.currentTime = 1e101; });
+    audio.currentTime = 0;
+  }
+  for (const name of ["timeupdate", "play", "pause", "seeked"]) audio.addEventListener(name, () => voiceState.paint?.());
+  audio.addEventListener("ended", () => { audio.currentTime = 0; });
+  voiceState.audio?.pause();
+  voiceState.paint?.();
+  if (voiceState.url) URL.revokeObjectURL(voiceState.url);
+  Object.assign(voiceState, { key, audio, url });
+  return audio;
+}
 
 function voicePlayer(room, item) {
   const key = `${room}:${item.id}`;
@@ -229,31 +252,51 @@ function voicePlayer(room, item) {
   const track = node("div", "voice-track");
   const label = node("span", "voice-time", clock(total));
   track.append(fill);
+  track.tabIndex = 0;
+  track.setAttribute("role", "slider");
+  track.setAttribute("aria-label", "Voice message position");
+  track.setAttribute("aria-valuemin", "0");
+  track.setAttribute("aria-valuemax", String(total));
   function paint() {
     const audio = voiceState.key === key ? voiceState.audio : null;
     const time = audio?.currentTime || 0;
     const running = Boolean(audio && !audio.paused);
     fill.style.width = `${Math.min(100, 100 * time / total)}%`;
+    track.setAttribute("aria-valuenow", String(Math.round(time)));
     label.textContent = clock(time > 0 ? total - time : total);
     play.replaceChildren(icon(running ? "pause" : "play"));
     play.setAttribute("aria-label", running ? "Pause voice message" : "Play voice message");
     play.title = play.getAttribute("aria-label");
   }
-  function toggle() {
+  async function current() {
+    voiceState.paint = paint;
     if (voiceState.key !== key) {
-      voiceState.audio?.pause();
-      voiceState.paint?.();
-      const audio = new Audio(`/api/rooms/${room}/messages/${item.id}/file?preview=true`);
-      for (const name of ["timeupdate", "play", "pause"]) audio.addEventListener(name, () => voiceState.paint?.());
-      audio.addEventListener("ended", () => { audio.currentTime = 0; });
-      audio.addEventListener("error", () => toast("Cyrus could not play this voice message."));
-      Object.assign(voiceState, { key, audio });
+      try { await loadVoice(key, `/api/rooms/${room}/messages/${item.id}/file?preview=true`); }
+      catch (error) { toast(error.message); return null; }
     }
     voiceState.paint = paint;
-    const audio = voiceState.audio;
+    return voiceState.audio;
+  }
+  async function toggle() {
+    const audio = await current();
+    if (!audio) return;
     if (audio.paused) audio.play().catch(() => toast("Cyrus could not play this voice message."));
     else audio.pause();
   }
+  async function seek(seconds) {
+    const audio = await current();
+    if (audio) audio.currentTime = Math.max(0, Math.min(total, seconds));
+  }
+  track.addEventListener("click", event => {
+    const box = track.getBoundingClientRect();
+    seek(total * (event.clientX - box.left) / box.width);
+  });
+  track.addEventListener("keydown", event => {
+    const step = { ArrowRight: 5, ArrowLeft: -5 }[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    seek((voiceState.key === key ? voiceState.audio.currentTime : 0) + step);
+  });
   if (voiceState.key === key) voiceState.paint = paint;
   paint();
   const wrap = node("div", "voice-player");

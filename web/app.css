@@ -646,7 +646,8 @@ dialog::backdrop { background: var(--overlay); }
 .voice-player { display: flex; align-items: center; gap: 10px; margin-top: 4px; padding: 6px 10px; width: min(300px, 100%); border: 1px solid var(--line); border-radius: 18px; background: var(--paper); }
 .voice-play { flex: 0 0 auto; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--selected); color: var(--selected-ink); cursor: pointer; }
 .voice-play svg { width: 16px; height: 16px; fill: currentColor; }
-.voice-track { flex: 1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
-.voice-fill { height: 100%; width: 0; background: var(--selected-ink, #5865f2); }
+.voice-track { flex: 1; height: 12px; background: linear-gradient(var(--line), var(--line)) center / 100% 4px no-repeat; cursor: pointer; position: relative; }
+.voice-track:focus-visible { outline: 2px solid var(--selected-ink, #5865f2); outline-offset: 2px; }
+.voice-fill { position: absolute; left: 0; top: 4px; height: 4px; border-radius: 2px; width: 0; background: var(--selected-ink, #5865f2); pointer-events: none; }
 .voice-time { font-size: 12px; color: var(--quiet); font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
 @media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
