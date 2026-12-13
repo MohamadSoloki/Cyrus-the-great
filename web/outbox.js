@@ -108,7 +108,10 @@ async function flushOutbox() {
     await e2eIngest(path, message);
     outgoing.delete(entry.nonce);
     if (home?.user.id === sender && current?.room.id === entry.room) {
-      if (message.content !== null) current.items.set(message.id, message);
+      if (message.content !== null) {
+        countReply(current, message);
+        current.items.set(message.id, message);
+      }
       sync(current);
     }
     await outboxOperation("readwrite", store => store.delete(entry.nonce));

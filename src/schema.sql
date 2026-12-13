@@ -138,3 +138,26 @@ CREATE TABLE IF NOT EXISTS user_keys (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
     public_key TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS drafts (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    PRIMARY KEY (user_id, room_id)
+);
+CREATE TABLE IF NOT EXISTS scheduled (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    reply_to INTEGER,
+    send_at INTEGER NOT NULL,
+    nonce TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled(send_at);
+CREATE TABLE IF NOT EXISTS link_previews (
+    url TEXT PRIMARY KEY,
+    title TEXT,
+    description TEXT,
+    site TEXT NOT NULL DEFAULT '',
+    fetched INTEGER NOT NULL
+);

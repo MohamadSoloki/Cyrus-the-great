@@ -22,6 +22,9 @@ reqwest = { version = "0.12", default-features = false, features = ["native-tls"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 zip = { version = "4.6", default-features = false, features = ["deflate"] }
 
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
 [build-dependencies]
 cc = "1.2"
 embed-resource = "3"

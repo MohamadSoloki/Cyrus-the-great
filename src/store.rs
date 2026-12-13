@@ -70,6 +70,9 @@ pub struct Message {
     pub pinned: bool,
     pub forwarded: Option<String>,
     pub mentions: Vec<String>,
+    /// Messages that answer this one.
+    pub replies: i64,
+    pub room_id: i64,
     pub send_id: Option<String>,
     pub file: Option<MessageFileInfo>,
 }
@@ -125,7 +128,8 @@ const MESSAGE_QUERY: &str = "
                GROUP BY emoji ORDER BY MIN(rowid))),
         CASE WHEN m.user_id=?1 THEN m.nonce END, f.name, f.image_type, length(f.data), f.voice_seconds,
         EXISTS(SELECT 1 FROM pins WHERE message_id=m.id), m.forwarded,
-        (SELECT group_concat(mu.handle) FROM mentions mn JOIN users mu ON mu.id=mn.user_id WHERE mn.message_id=m.id)
+        (SELECT group_concat(mu.handle) FROM mentions mn JOIN users mu ON mu.id=mn.user_id WHERE mn.message_id=m.id),
+        (SELECT COUNT(*) FROM messages r WHERE r.reply_to=m.id AND r.content IS NOT NULL), m.room_id
     FROM messages m JOIN public_users u ON u.id=m.user_id
     LEFT JOIN messages reply ON reply.id=m.reply_to
     LEFT JOIN message_files rf ON rf.message_id=reply.id
@@ -177,6 +181,8 @@ impl Message {
                 .get::<_, Option<String>>(18)?
                 .map(|list| list.split(',').map(String::from).collect())
                 .unwrap_or_default(),
+            replies: row.get(19)?,
+            room_id: row.get(20)?,
             file,
         })
     }
@@ -978,6 +984,150 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Search every conversation `user` can read. Encrypted messages are skipped: the server cannot read them.
+pub fn search_all(db: &Connection, user: i64, query: &str) -> Result<Vec<Message>> {
+    let mut statement = db.prepare(&format!(
+        "{MESSAGE_QUERY} WHERE m.content IS NOT NULL AND m.content NOT LIKE 'e2e1:%'
+         AND m.room_id IN (SELECT r.id FROM rooms r WHERE
+           EXISTS(SELECT 1 FROM members WHERE space_id=r.space_id AND user_id=?1)
+           OR EXISTS(SELECT 1 FROM direct WHERE room_id=r.id AND ?1 IN (first_user,second_user))
+           OR EXISTS(SELECT 1 FROM dm_members WHERE room_id=r.id AND user_id=?1))
+         AND (instr(lower(m.content),lower(?2))>0 OR instr(lower(f.name),lower(?2))>0)
+         ORDER BY m.id DESC LIMIT 30"
+    ))?;
+    let rows = statement.query_map(params![user, query], Message::from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The messages that answer message `id`, oldest first.
+pub fn replies(db: &Connection, room: i64, user: i64, id: i64) -> Result<Vec<Message>> {
+    room_access(db, room, user)?;
+    let mut statement = db.prepare(&format!(
+        "{MESSAGE_QUERY} WHERE m.room_id=?2 AND m.reply_to=?3 AND m.content IS NOT NULL ORDER BY m.id LIMIT 200"
+    ))?;
+    let rows = statement.query_map(params![user, room, id], Message::from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn set_draft(db: &Connection, room: i64, user: i64, content: &str) -> Result<()> {
+    room_access(db, room, user)?;
+    if content.trim().is_empty() {
+        db.execute("DELETE FROM drafts WHERE user_id=? AND room_id=?", [user, room])?;
+    } else {
+        db.execute(
+            "INSERT INTO drafts(user_id,room_id,content) VALUES (?,?,?)
+             ON CONFLICT(user_id,room_id) DO UPDATE SET content=excluded.content",
+            params![user, room, content],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn draft(db: &Connection, room: i64, user: i64) -> Result<String> {
+    room_access(db, room, user)?;
+    Ok(db
+        .query_row("SELECT content FROM drafts WHERE user_id=? AND room_id=?", [user, room], |r| r.get(0))
+        .optional()?
+        .unwrap_or_default())
+}
+
+#[derive(Serialize)]
+pub struct Scheduled {
+    pub id: i64,
+    pub room_id: i64,
+    pub content: String,
+    pub reply_to: Option<i64>,
+    pub send_at: i64,
+}
+
+const SCHEDULE_MAX: i64 = 50;
+const SCHEDULE_AHEAD: i64 = 30 * 86_400;
+
+pub fn schedule(db: &Connection, room: i64, user: i64, content: &str, reply_to: Option<i64>, send_at: i64, now: i64) -> Result<Scheduled> {
+    room_access(db, room, user)?;
+    if send_at < now + 10 || send_at > now + SCHEDULE_AHEAD {
+        return Err(Error::bad("Pick a time between a few seconds and 30 days from now."));
+    }
+    let pending: i64 = db.query_row("SELECT COUNT(*) FROM scheduled WHERE user_id=?", [user], |r| r.get(0))?;
+    if pending >= SCHEDULE_MAX {
+        return Err(Error::bad("You can keep up to 50 scheduled messages."));
+    }
+    let nonce = digest(&format!("scheduled\n{user}\n{room}\n{send_at}\n{content}\n{now}\n{pending}"));
+    let id = db.query_row(
+        "INSERT INTO scheduled(user_id,room_id,content,reply_to,send_at,nonce) VALUES (?,?,?,?,?,?) RETURNING id",
+        params![user, room, content, reply_to, send_at, nonce],
+        |r| r.get(0),
+    )?;
+    Ok(Scheduled { id, room_id: room, content: content.to_owned(), reply_to, send_at })
+}
+
+pub fn scheduled(db: &Connection, user: i64) -> Result<Vec<Scheduled>> {
+    let mut statement = db.prepare(
+        "SELECT id,room_id,content,reply_to,send_at FROM scheduled s WHERE user_id=?1 AND EXISTS(
+           SELECT 1 FROM rooms r WHERE r.id=s.room_id AND (
+             EXISTS(SELECT 1 FROM members WHERE space_id=r.space_id AND user_id=?1)
+             OR EXISTS(SELECT 1 FROM direct WHERE room_id=r.id AND ?1 IN (first_user,second_user))
+             OR EXISTS(SELECT 1 FROM dm_members WHERE room_id=r.id AND user_id=?1)))
+         ORDER BY send_at,id",
+    )?;
+    let rows = statement.query_map([user], |r| {
+        Ok(Scheduled { id: r.get(0)?, room_id: r.get(1)?, content: r.get(2)?, reply_to: r.get(3)?, send_at: r.get(4)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn cancel_scheduled(db: &Connection, user: i64, id: i64) -> Result<()> {
+    if db.execute("DELETE FROM scheduled WHERE id=? AND user_id=?", [id, user])? == 0 {
+        return Err(Error::not_found("That scheduled message is gone."));
+    }
+    Ok(())
+}
+
+/// Send every scheduled message that is due. Messages that can no longer be posted (access lost, timeout) are dropped.
+/// Returns the (room, author) pairs that were posted.
+pub fn send_due(db: &mut Connection, now: i64) -> Result<Vec<(i64, i64)>> {
+    let due: Vec<(i64, i64, i64, String, Option<i64>, String)> = {
+        let mut statement = db.prepare(
+            "SELECT id,user_id,room_id,content,reply_to,nonce FROM scheduled WHERE send_at<=? ORDER BY send_at,id LIMIT 50",
+        )?;
+        let rows = statement.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut posted = Vec::new();
+    for (id, user, room, content, reply_to, nonce) in due {
+        let input = Send { content, nonce, reply_to, file: None, forwarded: None };
+        if send(db, room, user, input, now).is_ok() {
+            posted.push((room, user));
+        }
+        db.execute("DELETE FROM scheduled WHERE id=?", [id])?;
+    }
+    Ok(posted)
+}
+
+pub fn cached_preview(db: &Connection, url: &str, now: i64) -> Result<Option<Option<crate::preview::Preview>>> {
+    let row = db
+        .query_row("SELECT title,description,site,fetched FROM link_previews WHERE url=?", [url], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
+        })
+        .optional()?;
+    Ok(row.and_then(|(title, description, site, fetched)| {
+        let found = title.is_some() || description.is_some();
+        let fresh = now - fetched < if found { 86_400 } else { 3_600 };
+        fresh.then(|| found.then_some(crate::preview::Preview { title, description, site }))
+    }))
+}
+
+pub fn cache_preview(db: &Connection, url: &str, preview: Option<&crate::preview::Preview>, now: i64) -> Result<()> {
+    db.execute(
+        "INSERT INTO link_previews(url,title,description,site,fetched) VALUES (?,?,?,?,?)
+         ON CONFLICT(url) DO UPDATE SET title=excluded.title,description=excluded.description,site=excluded.site,fetched=excluded.fetched",
+        params![url, preview.and_then(|p| p.title.as_deref()), preview.and_then(|p| p.description.as_deref()), preview.map_or("", |p| p.site.as_str()), now],
+    )?;
+    // Keep the cache from growing without bound.
+    db.execute("DELETE FROM link_previews WHERE fetched<?", [now - 7 * 86_400])?;
+    Ok(())
+}
+
 pub fn search(db: &Connection, room: i64, user: i64, query: &str) -> Result<Vec<Message>> {
     room_access(db, room, user)?;
     let mut statement = db.prepare(&format!(
@@ -1089,6 +1239,59 @@ mod tests {
         assert_eq!(presence_prefs(&db, &[2]).unwrap()[&2], ("dnd".into(), "busy".into()));
         assert!(set_presence(&db, 2, "away", "").is_err());
         assert!(set_presence(&db, 2, "idle", &"x".repeat(81)).is_err());
+    }
+
+    #[test]
+    fn search_threads_drafts_and_scheduling() {
+        let mut db = fresh();
+        let root = send(&mut db, 1, 1, plain("Launch plan for Friday", "s1"), 10).unwrap();
+        let mut reply = plain("friday works", "s2");
+        reply.reply_to = Some(root.id);
+        send(&mut db, 1, 2, reply, 11).unwrap();
+        send(&mut db, 3, 1, plain("friday dinner?", "s3"), 12).unwrap();
+        send(&mut db, 3, 1, plain("e2e1:friday-ciphertext", "s4"), 13).unwrap();
+        // search spans rooms the user can read, and skips ciphertext
+        let hits = search_all(&db, 1, "FRIDAY").unwrap();
+        assert_eq!(hits.len(), 3);
+        assert!(hits.iter().any(|m| m.room_id == 3));
+        assert!(search_all(&db, 2, "friday").unwrap().iter().all(|m| m.room_id != 3), "user 2 cannot see the direct chat");
+        assert!(search_all(&db, 1, "e2e1").unwrap().is_empty());
+        // threads
+        assert_eq!(message(&db, 1, root.id).unwrap().replies, 1);
+        let thread = replies(&db, 1, 2, root.id).unwrap();
+        assert_eq!(thread.len(), 1);
+        assert!(replies(&db, 3, 2, root.id).is_err());
+        // drafts
+        set_draft(&db, 1, 1, "half a thou").unwrap();
+        assert_eq!(draft(&db, 1, 1).unwrap(), "half a thou");
+        assert_eq!(draft(&db, 1, 2).unwrap(), "");
+        set_draft(&db, 1, 1, "  ").unwrap();
+        assert_eq!(draft(&db, 1, 1).unwrap(), "");
+        assert!(set_draft(&db, 3, 2, "x").is_err());
+        // scheduling
+        assert!(schedule(&db, 1, 1, "too soon", None, 100, 100).is_err());
+        assert!(schedule(&db, 1, 1, "too late", None, 100 + 31 * 86_400, 100).is_err());
+        assert!(schedule(&db, 3, 2, "no access", None, 500, 100).is_err());
+        let later = schedule(&db, 1, 1, "later", None, 500, 100).unwrap();
+        let gone = schedule(&db, 1, 1, "cancelled", None, 500, 100).unwrap();
+        schedule(&db, 1, 2, "timed out author", None, 500, 100).unwrap();
+        cancel_scheduled(&db, 1, gone.id).unwrap();
+        assert!(cancel_scheduled(&db, 2, later.id).is_err(), "only the author cancels");
+        assert_eq!(scheduled(&db, 1).unwrap().len(), 1);
+        set_timeout(&db, 1, 1, 2, 60, 100).unwrap();
+        assert!(send_due(&mut db, 499).unwrap().is_empty());
+        let posted = send_due(&mut db, 500).unwrap();
+        assert_eq!(posted, vec![(1, 1)], "the timed-out author's message is dropped");
+        assert!(scheduled(&db, 1).unwrap().is_empty() && scheduled(&db, 2).unwrap().is_empty());
+        assert!(search_all(&db, 1, "later").unwrap().len() == 1);
+        // preview cache: hits last a day, misses an hour
+        let preview = crate::preview::Preview { title: Some("T".into()), description: None, site: "s".into() };
+        assert!(cached_preview(&db, "https://a.example/", 0).unwrap().is_none());
+        cache_preview(&db, "https://a.example/", Some(&preview), 1000).unwrap();
+        cache_preview(&db, "https://b.example/", None, 1000).unwrap();
+        assert_eq!(cached_preview(&db, "https://a.example/", 1000 + 86_000).unwrap(), Some(Some(preview)));
+        assert_eq!(cached_preview(&db, "https://b.example/", 1000 + 3_000).unwrap(), Some(None));
+        assert!(cached_preview(&db, "https://b.example/", 1000 + 4_000).unwrap().is_none());
     }
 
     #[test]

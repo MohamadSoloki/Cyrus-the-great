@@ -673,3 +673,16 @@ dialog::backdrop { background: var(--overlay); }
 #mute-button[aria-pressed="true"] { color: var(--muted); }
 .safety-number { font: 600 17px/1.5 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .04em; word-break: break-word; }
 #lock-button { font-size: 15px; }
+
+/* Threads, link cards */
+.thread-link { margin-top: 4px; padding: 2px 8px; border: 0; background: transparent; color: var(--link, #00a8fc); font-size: 12px; font-weight: 650; cursor: pointer; border-radius: 6px; }
+.thread-link:hover { background: var(--tint); }
+.thread-view { display: grid; gap: 10px; min-width: min(480px, 80vw); }
+.thread-root { padding: 8px 10px; border-left: 3px solid var(--indicator); background: var(--tint); border-radius: 6px; }
+.thread-root strong, .thread-reply strong { display: block; font-size: 13px; }
+.thread-replies { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 40dvh; overflow: auto; }
+.thread-form { display: grid; gap: 6px; }
+.link-card { display: grid; gap: 2px; max-width: 420px; margin-top: 6px; padding: 8px 10px; border-left: 3px solid var(--indicator); background: var(--tint); border-radius: 6px; color: inherit; text-decoration: none; }
+.link-card .link-site { font-size: 11px; color: var(--muted); }
+.link-card strong { font-size: 14px; color: var(--link, #00a8fc); }
+.link-card .link-description { font-size: 12px; color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }

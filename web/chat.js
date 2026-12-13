@@ -361,6 +361,7 @@ function closeMentions() {
 }
 
 function initChat() {
+  $("schedule-button").addEventListener("click", scheduleSend);
   const input = $("compose-text");
   input.addEventListener("input", () => { noteTyping(current); updateMentions(); });
   input.addEventListener("blur", closeMentions);
@@ -442,4 +443,131 @@ async function showBans(space) {
     }
     dialog("Banned people", [list]);
   } catch (error) { toast(error.message); }
+}
+
+/* Threads, link previews, synced drafts and scheduled messages */
+
+function countReply(thread, item) {
+  if (item.reply_to && !thread.items.has(item.id)) {
+    const parent = thread.items.get(item.reply_to);
+    if (parent) parent.replies = (parent.replies || 0) + 1;
+  }
+}
+
+async function openThread(thread, root) {
+  const box = node("div", "thread-view");
+  const list = node("ol", "thread-replies");
+  const rootCopy = node("div", "thread-root");
+  rootCopy.append(node("strong", "", root.user.name), formatText(root.content || root.file?.name || "", root.mentions));
+  const form = node("form", "thread-form");
+  const input = node("textarea");
+  input.rows = 2; input.maxLength = 4000; input.placeholder = "Reply in thread"; input.setAttribute("aria-label", "Reply in thread");
+  const error = node("p", "form-error");
+  const send = node("button", "primary", "Reply");
+  send.type = "submit";
+  form.append(input, send);
+  box.append(rootCopy, list, form, error);
+  dialog(`Thread · ${root.replies} ${root.replies === 1 ? "reply" : "replies"}`, [box]);
+  try {
+    for (const reply of await api(`/rooms/${thread.room.id}/messages/${root.id}/replies`)) {
+      const row = node("li", "thread-reply");
+      row.append(node("strong", "", `${reply.user.name} · ${timeFormat.format(new Date(reply.created * 1000))}`), formatText(reply.content || reply.file?.name || "", reply.mentions));
+      list.append(row);
+    }
+  } catch (failure) { error.textContent = failure.message; }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    send.disabled = true;
+    try {
+      await enqueueMessage(thread.room.id, home.user.id, await e2eSeal(thread.room, text), root.id, null);
+      wakeOutbox();
+      $("dialog").close();
+    } catch (failure) { error.textContent = failure.message; send.disabled = false; }
+  });
+  input.focus();
+}
+
+const previews = new Map();
+function addLinkCard(body, content) {
+  const url = /https?:\/\/[^\s<>]+/i.exec(content)?.[0].replace(/[.,!?;:)]+$/, "");
+  if (!url) return;
+  if (!previews.has(url)) previews.set(url, api(`/preview?url=${encodeURIComponent(url)}`).catch(() => null));
+  previews.get(url).then(info => {
+    if (!info || !body.isConnected || body.querySelector(".link-card")) return;
+    const card = node("a", "link-card");
+    card.href = url; card.target = "_blank"; card.rel = "noopener noreferrer";
+    card.append(node("span", "link-site", info.site));
+    if (info.title) card.append(node("strong", "", info.title));
+    if (info.description) card.append(node("span", "link-description", info.description));
+    body.append(card);
+  });
+}
+
+let draftTimer = null;
+function saveDraft(room, content) {
+  clearTimeout(draftTimer);
+  if (e2eEncrypted(room)) return;
+  api(`/rooms/${room.id}/draft`, "PUT", { content }).catch(() => {});
+}
+function scheduleDraft(room, content) {
+  clearTimeout(draftTimer);
+  if (e2eEncrypted(room)) return;
+  draftTimer = setTimeout(() => saveDraft(room, content), 900);
+}
+// Another device may have left a draft for this conversation.
+async function restoreDraft(thread) {
+  if ($("compose-text").value || e2eEncrypted(thread.room)) return;
+  try {
+    const { content } = await api(`/rooms/${thread.room.id}/draft`);
+    if (content && current === thread && !$("compose-text").value && !thread.context) {
+      $("compose-text").value = content;
+      drafts.set(thread.room.id, { ...drafts.get(thread.room.id), content });
+      resizeComposer();
+    }
+  } catch { /* Drafts are a convenience. */ }
+}
+
+function defaultSendTime() {
+  const when = new Date(Date.now() + 3600_000);
+  when.setMinutes(0, 0, 0);
+  const pad = number => String(number).padStart(2, "0");
+  return `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}T${pad(when.getHours())}:${pad(when.getMinutes())}`;
+}
+
+function scheduleSend() {
+  const thread = current;
+  const content = $("compose-text").value.trim();
+  if (!thread || thread.context?.type === "edit") return;
+  if (!content) { toast("Write the message first, then choose when it sends."); return; }
+  formDialog("Schedule send", [{ label: "Send at", name: "when", type: "datetime-local", value: defaultSendTime(), max: 40 }], "Schedule", async values => {
+    const sendAt = Math.floor(new Date(values.when).getTime() / 1000);
+    if (!Number.isFinite(sendAt)) throw new Error("Choose a date and time.");
+    await api(`/rooms/${thread.room.id}/scheduled`, "POST", { content: await e2eSeal(thread.room, content), send_at: sendAt, reply_to: thread.context?.item.id ?? null });
+    drafts.delete(thread.room.id);
+    saveDraft(thread.room, "");
+    thread.context = null;
+    if (current === thread) { $("compose-text").value = ""; refreshComposer(); }
+    toast("Message scheduled.");
+  }, "Cyrus sends it for you at that time, even if you are offline.");
+}
+
+async function showScheduled() {
+  try {
+    const items = await api("/scheduled");
+    const box = node("div", "detail-block");
+    if (!items.length) box.append(node("p", "", "Nothing is scheduled."));
+    for (const item of items) {
+      const row = node("div", "member-row");
+      const meta = node("div", "member-meta");
+      meta.append(node("span", "member-label", e2eShow(item.content)), node("span", "member-role", `${roomById(item.room_id)?.name || "Conversation"} · ${dateFormat.format(new Date(item.send_at * 1000))} ${timeFormat.format(new Date(item.send_at * 1000))}`));
+      row.append(meta, button("Cancel", "secondary", async () => {
+        try { await api(`/scheduled/${item.id}`, "DELETE"); row.remove(); }
+        catch (failure) { toast(failure.message); }
+      }));
+      box.append(row);
+    }
+    dialog("Scheduled messages", [box]);
+  } catch (failure) { toast(failure.message); }
 }

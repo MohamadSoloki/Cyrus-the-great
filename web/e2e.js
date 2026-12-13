@@ -132,6 +132,18 @@ async function e2eEncrypt(room, text) {
   return cipher;
 }
 
+// Text ready to send in `room`: encrypted when both sides have keys. Throws a readable error when sending must wait.
+async function e2eSeal(room, text) {
+  const mode = await e2eMode(room);
+  const blocked = {
+    locked: "This device does not have your encryption key. Open Settings, then Encryption.",
+    changed: `${room.name}'s encryption key changed. Select the lock to review it.`,
+    failed: "Cyrus could not check the encryption keys. Try again in a moment (encryption).",
+  }[mode];
+  if (blocked) throw new Error(blocked);
+  return mode === "on" && text ? e2eEncrypt(room, text) : text;
+}
+
 async function e2eDecrypt(room, cipher) {
   if (e2ePlain.has(cipher)) return e2ePlain.get(cipher);
   const id = directPeer(room);

@@ -29,6 +29,13 @@ pub fn routes() -> Router<App> {
         .route("/logout", post(logout))
         .route("/home", get(home))
         .route("/presence", put(set_presence))
+        .route("/search", get(search_everywhere))
+        .route("/preview", get(link_preview))
+        .route("/scheduled", get(list_scheduled))
+        .route("/scheduled/{id}", axum::routing::delete(cancel_scheduled))
+        .route("/rooms/{room}/scheduled", post(schedule_message))
+        .route("/rooms/{room}/draft", get(get_draft).put(put_draft))
+        .route("/rooms/{room}/messages/{id}/replies", get(replies))
         .route("/keys", put(put_key))
         .route("/keys/{user}", get(get_key))
         .route("/update", get(update_status))
@@ -370,7 +377,7 @@ async fn set_presence(
 }
 
 /// Tell every other member of the room's audience to refresh unread counts and previews.
-async fn wake(app: &App, room: i64, except: i64) {
+pub(crate) async fn wake(app: &App, room: i64, except: i64) {
     if let Ok(users) = app.db(move |db| store::audience(db, room)).await {
         for id in users.into_iter().filter(|id| *id != except) {
             app.signal(Signal::User(id));
@@ -1434,4 +1441,119 @@ async fn put_key(State(app): State<App>, auth: Auth, Json(input): Json<KeyInput>
 async fn get_key(State(app): State<App>, auth: Auth, Path(target): Path<i64>) -> Result<Json<Value>> {
     let key = auth.run(&app, move |db, user| store::get_key(db, user.id, target)).await?;
     Ok(Json(json!({"public_key": key})))
+}
+
+#[derive(Deserialize)]
+struct SearchAll {
+    q: String,
+}
+
+async fn search_everywhere(
+    State(app): State<App>,
+    auth: Auth,
+    Query(input): Query<SearchAll>,
+) -> Result<Json<Vec<store::Message>>> {
+    let query = input.q.trim().to_owned();
+    if query.chars().count() < 2 || query.chars().count() > 100 {
+        return Err(Error::bad("Search for 2 to 100 characters."));
+    }
+    auth.run(&app, move |db, user| Ok(Json(store::search_all(db, user.id, &query)?))).await
+}
+
+async fn replies(
+    State(app): State<App>,
+    auth: Auth,
+    Path((room, id)): Path<(i64, i64)>,
+) -> Result<Json<Vec<store::Message>>> {
+    auth.run(&app, move |db, user| Ok(Json(store::replies(db, room, user.id, id)?))).await
+}
+
+#[derive(Deserialize)]
+struct DraftInput {
+    content: String,
+}
+
+async fn get_draft(State(app): State<App>, auth: Auth, Path(room): Path<i64>) -> Result<Json<Value>> {
+    let content = auth.run(&app, move |db, user| store::draft(db, room, user.id)).await?;
+    Ok(Json(json!({"content": content})))
+}
+
+async fn put_draft(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+    Json(input): Json<DraftInput>,
+) -> Result<StatusCode> {
+    if input.content.chars().count() > 24_000 {
+        return Err(Error::bad("That draft is too long."));
+    }
+    auth.run(&app, move |db, user| store::set_draft(db, room, user.id, &input.content)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ScheduleInput {
+    content: String,
+    send_at: i64,
+    reply_to: Option<i64>,
+}
+
+async fn schedule_message(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+    Json(input): Json<ScheduleInput>,
+) -> Result<Json<store::Scheduled>> {
+    let content = message_text(input.content)?;
+    auth.run(&app, move |db, user| {
+        Ok(Json(store::schedule(db, room, user.id, &content, input.reply_to, input.send_at, now())?))
+    })
+    .await
+}
+
+async fn list_scheduled(State(app): State<App>, auth: Auth) -> Result<Json<Vec<store::Scheduled>>> {
+    auth.run(&app, |db, user| Ok(Json(store::scheduled(db, user.id)?))).await
+}
+
+async fn cancel_scheduled(State(app): State<App>, auth: Auth, Path(id): Path<i64>) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| store::cancel_scheduled(db, user.id, id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct PreviewQuery {
+    url: String,
+}
+
+async fn link_preview(
+    State(app): State<App>,
+    auth: Auth,
+    Query(input): Query<PreviewQuery>,
+) -> Result<Response> {
+    let url = input.url.trim().to_owned();
+    if url.len() > 2_000 {
+        return Err(Error::bad("That link is too long."));
+    }
+    let limits = app.limits.clone();
+    let cached = {
+        let url = url.clone();
+        auth.run(&app, move |db, user| {
+            limits.hit(&format!("preview:{}", user.id), 40, Duration::from_secs(60))?;
+            store::cached_preview(db, &url, now())
+        })
+        .await?
+    };
+    let preview = match cached {
+        Some(known) => known,
+        None => {
+            let found = crate::preview::fetch(&url, false).await;
+            let (stored, key) = (found.clone(), url.clone());
+            app.db(move |db| store::cache_preview(db, &key, stored.as_ref(), now())).await?;
+            found
+        }
+    };
+    Ok(match preview {
+        Some(preview) => Json(preview).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
 }

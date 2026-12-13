@@ -5,6 +5,7 @@ mod backup;
 #[cfg(windows)]
 mod desktop;
 mod limit;
+mod preview;
 mod profile;
 mod store;
 mod update;
@@ -526,6 +527,18 @@ async fn prepare(
         proxied: settings.bind.ip().is_loopback() && uri.scheme_str() == Some("https"),
     };
     backup::spawn(app.db.clone(), settings.data.join("backups"));
+    let sender = app.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            if let Ok(posted) = sender.db(|db| store::send_due(db, now())).await {
+                for (room, user) in posted {
+                    sender.signal(Signal::Room(room));
+                    api::wake(&sender, room, user).await;
+                }
+            }
+        }
+    });
     Ok((listener, app))
 }
 

@@ -37,6 +37,7 @@ const paths = {
   play: '<path d="M8 5v14l11-7L8 5Z"/>',
   pause: '<path d="M8 5v14M16 5v14"/>',
   update: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   bell: '<path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4l2-2Zm4 4h4"/>',
   bell_off: '<path d="m3 3 18 18M8 5a6 6 0 0 1 10 6v4m-2 2H4l2-2v-6c0-1 .2-2 .6-3M10 21h4"/>',
 };
@@ -447,6 +448,7 @@ async function openRoom(id) {
   $("composer-error").textContent = "";
   $("send-button").disabled = false;
   refreshComposer();
+  restoreDraft(thread);
   renderTimeline(thread);
   setDetails(detailsOpen);
   setSidebar(false);
@@ -541,7 +543,10 @@ async function sync(thread) {
       const changes = new Map(payload.messages.map(item => [item.id, item]));
       for (const item of payload.messages) {
         if (item.content === null) thread.items.delete(item.id);
-        else if (item.id >= minimum) thread.items.set(item.id, item);
+        else if (item.id >= minimum) {
+          if (!reload) countReply(thread, item);
+          thread.items.set(item.id, item);
+        }
       }
       for (const item of thread.items.values()) {
         const reply = changes.get(item.reply_to);
@@ -625,7 +630,9 @@ function messageRow(thread, item, grouped) {
     const copy = node("div", "message-copy");
     copy.append(formatText(item.content, item.mentions));
     body.append(copy);
+    if (!e2eEncrypted(thread.room)) addLinkCard(body, item.content);
   }
+  if (item.replies > 0) body.append(button(`${item.replies} ${item.replies === 1 ? "reply" : "replies"}`, "thread-link", () => openThread(thread, item)));
   if (item.file) body.append(attachmentCard(thread.room.id, item));
   const chips = reactionChips(thread, item);
   if (chips) body.append(chips);
@@ -752,7 +759,7 @@ function refreshComposer() {
   const file = context?.type === "edit" ? null : drafts.get(current?.room.id)?.file;
   $("attachment-draft").hidden = !file;
   $("attachment-draft-name").textContent = file?.name || "";
-  $("attach-button").disabled = $("record-button").disabled = context?.type === "edit";
+  $("attach-button").disabled = $("record-button").disabled = $("schedule-button").disabled = context?.type === "edit";
   $("composer-context").hidden = !context;
   $("composer-context-text").textContent = !context ? "" : context.type === "edit"
     ? "Editing your message"
@@ -791,21 +798,14 @@ async function sendMessage(event) {
   $("composer-error").textContent = "";
   const path = `/rooms/${thread.room.id}/messages`;
   try {
-    const mode = await e2eMode(thread.room);
-    if (mode === "locked" || mode === "changed" || mode === "failed") {
-      throw new Error({
-        locked: "This device does not have your encryption key. Open Settings, then Encryption.",
-        changed: `${thread.room.name}'s encryption key changed. Select the lock to review it.`,
-        failed: "Cyrus could not check the encryption keys. Try again in a moment (encryption).",
-      }[mode]);
-    }
-    const sealed = mode === "on" && content ? await e2eEncrypt(thread.room, content) : content;
+    const sealed = await e2eSeal(thread.room, content);
     if (context?.type === "edit") {
       await api(`${path}/${context.item.id}`, "PATCH", { content: sealed });
     } else {
       const replyTo = context?.item.id ?? null;
       await enqueueMessage(thread.room.id, home.user.id, sealed, replyTo, file);
       if (drafts.get(thread.room.id) === draft) drafts.delete(thread.room.id);
+      saveDraft(thread.room, "");
       wakeOutbox();
     }
     thread.context = null;
@@ -849,6 +849,7 @@ function formDialog(title, fields, label, action, description, extra = []) {
     input.placeholder = field.placeholder || "";
     input.value = field.value || "";
     input.autocomplete = "off";
+    if (field.type) input.type = field.type;
     if (field.pattern) input.pattern = field.pattern;
     wrapper.append(input);
     form.append(wrapper);
@@ -891,7 +892,7 @@ async function renderDetails(thread) {
     node("p", "", thread.room.topic || (space ? "No topic has been set." : thread.room.group ? "Only the people listed here can see this group." : `Only you and ${thread.room.name} can see this conversation.`)));
   $("details-content").replaceChildren(about);
   if (!thread.room.voice) {
-    about.append(button("Shared files", "secondary", () => showSharedFiles(thread)));
+    about.append(button("Shared files", "secondary", () => showSharedFiles(thread)), button("Scheduled messages", "secondary", showScheduled));
   }
   if (!space) {
     if (thread.room.group) groupDetails(thread, about);
@@ -1103,12 +1104,15 @@ function showSearch() {
   const thread = current;
   if (!thread) return;
   const form = node("form");
-  const label = node("label", "", "Search this conversation");
+  const label = node("label", "", "Search");
+  const scope = node("select");
+  scope.setAttribute("aria-label", "Search where");
+  for (const [value, name] of [["here", "This conversation"], ["all", "All conversations"]]) scope.append(Object.assign(node("option", "", name), { value }));
   const query = node("input");
   query.maxLength = 120;
   query.required = true;
   query.type = "search";
-  label.append(query);
+  label.append(scope, query);
   const submit = node("button", "primary", "Search");
   submit.type = "submit";
   const results = node("div", "search-results");
@@ -1119,23 +1123,26 @@ function showSearch() {
     if (!query.value.trim()) return;
     submit.disabled = true;
     try {
-      const found = await api(`/rooms/${thread.room.id}/search?q=${encodeURIComponent(query.value.trim())}`);
+      const everywhere = scope.value === "all";
+      const found = await api(everywhere ? `/search?q=${encodeURIComponent(query.value.trim())}` : `/rooms/${thread.room.id}/search?q=${encodeURIComponent(query.value.trim())}`);
       // Encrypted messages are searched here, in the messages already loaded, because the server cannot read them.
       const needle = query.value.trim().toLowerCase();
-      const local = directPeer(thread.room) ? [...thread.items.values()].filter(item => item.content?.toLowerCase().includes(needle) && !found.some(match => match.id === item.id)) : [];
+      const local = directPeer(thread.room) && !everywhere ? [...thread.items.values()].filter(item => item.content?.toLowerCase().includes(needle) && !found.some(match => match.id === item.id)) : [];
       const matches = [...found, ...local].sort((a, b) => b.id - a.id);
       results.replaceChildren();
       if (!matches.length) results.append(node("p", "dialog-description", "No matching messages."));
       for (const match of matches) {
         const element = button("", "search-result", () => {
           $("dialog").close();
+          if (match.room_id !== thread.room.id) { openRoom(match.room_id).then(() => { if (current?.room.id === match.room_id) jumpTo(match.id); }); return; }
           if (current !== thread) return;
           if (!thread.items.has(match.id)) {
             formDialog("Message", [], "Close", async () => {},
               `${match.user.name} · ${dateFormat.format(new Date(match.created * 1000))}\n${match.content}`);
           } else jumpTo(match.id);
         });
-        element.append(node("strong", "", `${match.user.name} · ${dateFormat.format(new Date(match.created * 1000))}`),
+        const where = everywhere ? `${roomById(match.room_id)?.name || "Conversation"} · ` : "";
+        element.append(node("strong", "", `${where}${match.user.name} · ${dateFormat.format(new Date(match.created * 1000))}`),
           node("span", "", (match.content || match.file?.name || "").slice(0, 170)));
         results.append(element);
       }
@@ -1207,6 +1214,7 @@ $("compose-text").addEventListener("input", () => {
   if (current.context?.type !== "edit") {
     const previous = drafts.get(current.room.id);
     drafts.set(current.room.id, { ...previous, content: $("compose-text").value });
+    scheduleDraft(current.room, $("compose-text").value);
   }
 });
 $("compose-text").addEventListener("keydown", event => {
