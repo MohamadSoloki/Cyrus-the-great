@@ -87,6 +87,17 @@ function applyAppearance() {
   paintTheme(root, theme, theme === "custom" ? appearance.custom : colorThemes.get(theme));
   root.toggleAttribute("data-dark-sidebar", theme === "light" && appearance.darkSidebar);
   Object.assign(root.dataset, { density: appearance.density, chatSize: appearance.size });
+  syncTitleBar(root);
+}
+
+// In the Windows app, tell the window frame our background so its title bar matches the theme.
+function syncTitleBar(root) {
+  const webview = window.chrome?.webview;
+  const channels = getComputedStyle(root).backgroundColor.match(/\d+/g);
+  if (!webview || !channels || channels.length < 3) return;
+  const [r, g, b] = channels.map(Number);
+  const hex = [r, g, b].map(value => value.toString(16).padStart(2, "0")).join("");
+  webview.postMessage(`cyrus-titlebar:${hex}:${0.299 * r + 0.587 * g + 0.114 * b < 128 ? 1 : 0}`);
 }
 
 function setAppearance(changes) {

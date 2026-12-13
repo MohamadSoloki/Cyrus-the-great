@@ -16,6 +16,7 @@ use windows_sys::Win32::{
 };
 
 unsafe extern "C" {
+    fn cyrus_focus_existing() -> i32;
     fn cyrus_desktop(
         origin: *const u16,
         profile: *const u16,
@@ -87,6 +88,11 @@ pub fn run(
         return Err(format!("The Windows window could not open (0x{:08X}). Install or update Microsoft Edge WebView2 Runtime, then try again.", status as u32).into());
     }
     Ok(())
+}
+
+/// Show the Cyrus window that is already running, if there is one.
+pub fn focus_existing() -> bool {
+    unsafe { cyrus_focus_existing() != 0 }
 }
 
 pub fn attach_console() {

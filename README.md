@@ -9,7 +9,7 @@ Cyrus is a standalone community messenger. The Windows application opens its own
 3. Cyrus opens its window. Windows uses [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download) to display the interface inside the application.
 4. Sign in with an existing account or create one. Use **Create invitation** in room details to invite another account on the same Cyrus instance. To try it locally with a second account, open [127.0.0.1:8787](http://127.0.0.1:8787) in a browser while Cyrus is running.
 
-Closing the Cyrus window hides it in the tray; **Quit Cyrus** in the tray menu stops the local service. On Windows, the default database is `%LOCALAPPDATA%\Cyrus\cyrus.sqlite3`. When upgrading from the browser-based version, close the old console first and sign in once in the new window. Your existing account and chats use the same local database. Back up the data directory with Cyrus stopped. The Windows executable is unsigned.
+Opening Cyrus while it is already running brings its window forward. The title bar takes the color of the current theme. Closing the Cyrus window hides it in the tray; **Quit Cyrus** in the tray menu stops the local service. On Windows, the default database is `%LOCALAPPDATA%\Cyrus\cyrus.sqlite3`. When upgrading from the browser-based version, close the old console first and sign in once in the new window. Your existing account and chats use the same local database. Back up the data directory with Cyrus stopped. The Windows executable is unsigned.
 
 ### In-app updates
 
