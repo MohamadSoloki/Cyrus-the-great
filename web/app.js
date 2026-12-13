@@ -322,7 +322,10 @@ function renderSidebar() {
     const members = node("ul", "voice-members");
     for (const person of item.voice_users) {
       const entry = node("li");
-      entry.append(avatar(person.name, person.id, "mini", person.avatar), node("span", "", person.name));
+      const who = button(person.name, "voice-member", () => openProfile(person.id));
+      who.replaceChildren(avatar(person.name, person.id, "mini", person.avatar), node("span", "", person.name));
+      who.addEventListener("contextmenu", event => { event.preventDefault(); showUserMenu(event.clientX, event.clientY, person, space); });
+      entry.append(who);
       members.append(entry);
     }
     group.append(row, members);

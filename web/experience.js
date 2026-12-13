@@ -838,3 +838,77 @@ async function waitForUpdate(version) {
   } else toast("Cyrus could not confirm the update restart.");
   refreshUpdate(true);
 }
+
+// Right-click menu for a person: profile, mention, message, personal volume and, for managers, role and permissions.
+function closeUserMenu() {
+  document.querySelector(".context-menu")?.remove();
+}
+
+async function mentionUser(user) {
+  const here = current?.room;
+  if (here?.voice) {
+    const text = home.rooms.find(room => room.space_id === here.space_id && !room.voice);
+    if (text) await openRoom(text.id);
+  }
+  const box = $("compose-text");
+  box.value += `${box.value && !/\s$/.test(box.value) ? " " : ""}@${user.handle} `;
+  box.dispatchEvent(new Event("input"));
+  box.focus();
+}
+
+async function showUserMenu(x, y, user, space) {
+  closeUserMenu();
+  const self = user.id === home.user.id;
+  let member = null;
+  if (!self && canManage(space)) {
+    try { member = (await api(`/spaces/${space.id}/members`)).find(item => item.user.id === user.id); } catch { /* the menu works without it */ }
+    if (member && (member.role === "owner" || (space.role === "moderator" && member.role !== "member"))) member = null;
+  }
+  const menu = node("div", "context-menu");
+  menu.setAttribute("role", "menu");
+  const add = (label, action, className = "") => {
+    const entry = button(label, `menu-item ${className}`, () => { closeUserMenu(); action(); });
+    entry.setAttribute("role", "menuitem");
+    menu.append(entry);
+  };
+  add("Profile", () => openProfile(user.id));
+  add("Mention", () => mentionUser(user));
+  if (self) {
+    add("Edit profile", () => showSettings("profile"));
+  } else {
+    add("Message", () => openDirect(user.handle));
+    const row = node("label", "menu-volume");
+    const slider = node("input");
+    slider.type = "range";
+    slider.min = "0";
+    slider.max = "100";
+    slider.value = String(volumeFor(user.id));
+    slider.addEventListener("input", () => {
+      voiceVolumes[user.id] = Number(slider.value);
+      try { localStorage.setItem("cyrus.voice.volumes", JSON.stringify(voiceVolumes)); } catch { /* volume is only a convenience */ }
+      for (const peer of voiceCall?.peers.values() ?? []) if (peer.member.user.id === user.id) applyPeerAudio(peer);
+    });
+    row.append(node("span", "", "User volume"), slider);
+    menu.append(row);
+  }
+  if (member) add("Roles and permissions", () => manageMember(space, member), "danger");
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  document.body.append(menu);
+  const box = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - box.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, innerHeight - box.height - 4))}px`;
+  menu.querySelector("button")?.focus();
+  const close = event => {
+    if (event.type === "keydown" && event.key !== "Escape") {
+      const items = [...menu.querySelectorAll("button")];
+      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+      if (step) { event.preventDefault(); items[(items.indexOf(document.activeElement) + step + items.length) % items.length]?.focus(); }
+      return;
+    }
+    if ((event.type === "pointerdown" && menu.contains(event.target)) || (event.type === "blur" && event.target !== window)) return;
+    closeUserMenu();
+    for (const name of ["pointerdown", "keydown", "resize", "blur"]) removeEventListener(name, close, true);
+  };
+  for (const name of ["pointerdown", "keydown", "resize", "blur"]) addEventListener(name, close, true);
+}
