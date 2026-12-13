@@ -6,7 +6,7 @@ use argon2::{
 use axum::{
     Json, Router,
     extract::{
-        DefaultBodyLimit, FromRequestParts, Multipart, Path, Query, State, WebSocketUpgrade, ws,
+        ConnectInfo, DefaultBodyLimit, FromRequestParts, Multipart, Path, Query, State, WebSocketUpgrade, ws,
     },
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
@@ -15,7 +15,7 @@ use axum::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
@@ -47,6 +47,10 @@ pub fn routes() -> Router<App> {
             "/spaces/{space}/members/{member}",
             patch(update_member).delete(remove_member),
         )
+        .route("/spaces/{space}/members/{member}/ban", post(ban_member))
+        .route("/spaces/{space}/members/{member}/timeout", post(timeout_member))
+        .route("/spaces/{space}/bans", get(list_bans))
+        .route("/spaces/{space}/bans/{user}", axum::routing::delete(unban))
         .route("/spaces/{space}/export", get(export_space))
         .route("/direct", post(open_direct))
         .route("/groups", post(create_group))
@@ -177,7 +181,22 @@ struct Register {
     password: String,
 }
 
-async fn register(State(app): State<App>, Json(input): Json<Register>) -> Result<Response> {
+/// The caller's address: the socket peer, or the proxy's X-Forwarded-For when Cyrus sits behind one.
+fn client_ip(app: &App, peer: SocketAddr, headers: &HeaderMap) -> String {
+    let forwarded = app
+        .proxied
+        .then(|| headers.get("x-forwarded-for")?.to_str().ok()?.rsplit(',').next().map(|ip| ip.trim().to_owned()))
+        .flatten();
+    forwarded.unwrap_or_else(|| peer.ip().to_string())
+}
+
+async fn register(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<Register>,
+) -> Result<Response> {
+    app.limits.hit(&format!("register:{}", client_ip(&app, peer, &headers)), 5, Duration::from_secs(3600))?;
     let handle = handle(input.handle)?;
     let name = text(input.name, 50, "Enter a display name up to 50 characters.")?;
     if input.password.chars().count() < 8 || input.password.len() > 256 {
@@ -218,7 +237,14 @@ struct Login {
     password: String,
 }
 
-async fn login(State(app): State<App>, Json(input): Json<Login>) -> Result<Response> {
+async fn login(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<Login>,
+) -> Result<Response> {
+    let window = Duration::from_secs(300);
+    app.limits.hit(&format!("login-ip:{}", client_ip(&app, peer, &headers)), 30, window)?;
     let invalid = || {
         Error(
             StatusCode::UNAUTHORIZED,
@@ -226,6 +252,7 @@ async fn login(State(app): State<App>, Json(input): Json<Login>) -> Result<Respo
         )
     };
     let handle = handle(input.handle).map_err(|_| invalid())?;
+    app.limits.hit(&format!("login:{handle}"), 10, window)?;
     if input.password.len() > 256 {
         return Err(invalid());
     }
@@ -553,6 +580,9 @@ async fn join_space(
                 )
                 .optional()?
                 .ok_or(Error::not_found("This invitation is invalid or expired."))?;
+            if store::is_banned(&tx, space, user.id)? {
+                return Err(Error::forbidden("You cannot join this community."));
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO members VALUES (?,?,'member')",
                 params![space, user.id],
@@ -619,11 +649,7 @@ async fn remove_member(
     Path((space, member)): Path<(i64, i64)>,
 ) -> Result<StatusCode> {
     auth.run(&app, move |db, user| {
-        let actor = store::manager(db, space, user.id)?;
-        let target = store::role(db, space, member)?;
-        if target == "owner" || (target == "moderator" && actor != "owner") {
-            return Err(Error::forbidden("You cannot remove this member."));
-        }
+        store::moderate(db, space, user.id, member)?;
         let tx = db.transaction()?;
         tx.execute(
             "DELETE FROM members WHERE space_id=? AND user_id=?",
@@ -867,8 +893,10 @@ async fn publish_message(
         forwarded: None,
     };
     let user_typing = app.clone();
+    let limits = app.limits.clone();
     let result = auth
         .run(&app, move |db, user| {
+            limits.hit(&format!("send:{}", user.id), 20, Duration::from_secs(10))?;
             if sender.is_some_and(|id| id != user.id) {
                 return Err(Error::forbidden(
                     "Sign back in to the account that queued this message.",
@@ -1158,8 +1186,10 @@ async fn forward(
         .map_err(|_| Error::bad("A valid send ID is required."))?
         .simple()
         .to_string();
+    let limits = app.limits.clone();
     let result = auth
         .run(&app, move |db, user| {
+            limits.hit(&format!("send:{}", user.id), 20, Duration::from_secs(10))?;
             store::forward(db, room, user.id, input.from_room, input.message_id, nonce, now())
         })
         .await?;
@@ -1337,5 +1367,52 @@ async fn group_leave(State(app): State<App>, auth: Auth, Path(room): Path<i64>) 
         .await?;
     app.signal(Signal::User(me));
     wake(&app, room, me).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn ban_member(
+    State(app): State<App>,
+    auth: Auth,
+    Path((space, member)): Path<(i64, i64)>,
+) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| store::ban(db, space, user.id, member)).await?;
+    app.signal(Signal::Space(space));
+    app.signal(Signal::User(member));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct TimeoutInput {
+    minutes: i64,
+}
+
+async fn timeout_member(
+    State(app): State<App>,
+    auth: Auth,
+    Path((space, member)): Path<(i64, i64)>,
+    Json(input): Json<TimeoutInput>,
+) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| {
+        store::set_timeout(db, space, user.id, member, input.minutes, now())
+    })
+    .await?;
+    app.signal(Signal::Space(space));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_bans(
+    State(app): State<App>,
+    auth: Auth,
+    Path(space): Path<i64>,
+) -> Result<Json<Vec<store::User>>> {
+    auth.run(&app, move |db, user| Ok(Json(store::bans(db, space, user.id)?))).await
+}
+
+async fn unban(
+    State(app): State<App>,
+    auth: Auth,
+    Path((space, target)): Path<(i64, i64)>,
+) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| store::unban(db, space, user.id, target)).await?;
     Ok(StatusCode::NO_CONTENT)
 }

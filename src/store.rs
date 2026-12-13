@@ -53,6 +53,8 @@ pub struct LastMessage {
 pub struct Member {
     pub user: User,
     pub role: String,
+    /// Unix time until which the member cannot post, when a moderator timed them out.
+    pub timeout: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -199,6 +201,79 @@ pub fn role(db: &Connection, space: i64, user: i64) -> Result<String> {
     )
     .optional()?
     .ok_or(Error::not_found("Community not found."))
+}
+
+/// Moderators act on members, owners on anyone but themselves; nobody acts on an owner.
+pub fn moderate(db: &Connection, space: i64, actor: i64, target: i64) -> Result<()> {
+    let actor_role = manager(db, space, actor)?;
+    let target_role = role(db, space, target)?;
+    if target_role == "owner" || (target_role == "moderator" && actor_role != "owner") {
+        return Err(Error::forbidden("You cannot moderate this member."));
+    }
+    Ok(())
+}
+
+pub fn ban(db: &mut Connection, space: i64, actor: i64, target: i64) -> Result<()> {
+    moderate(db, space, actor, target)?;
+    if actor == target {
+        return Err(Error::bad("You cannot ban yourself."));
+    }
+    let tx = db.transaction()?;
+    tx.execute("INSERT OR IGNORE INTO bans(space_id,user_id) VALUES (?,?)", [space, target])?;
+    tx.execute("DELETE FROM members WHERE space_id=? AND user_id=?", [space, target])?;
+    tx.execute("DELETE FROM timeouts WHERE space_id=? AND user_id=?", [space, target])?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn unban(db: &Connection, space: i64, actor: i64, target: i64) -> Result<()> {
+    manager(db, space, actor)?;
+    db.execute("DELETE FROM bans WHERE space_id=? AND user_id=?", [space, target])?;
+    Ok(())
+}
+
+pub fn bans(db: &Connection, space: i64, actor: i64) -> Result<Vec<User>> {
+    manager(db, space, actor)?;
+    let mut statement = db.prepare(
+        "SELECT u.id,u.handle,u.name,u.avatar FROM bans b JOIN public_users u ON u.id=b.user_id
+         WHERE b.space_id=? ORDER BY u.name COLLATE NOCASE",
+    )?;
+    let rows = statement.query_map([space], User::from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn is_banned(db: &Connection, space: i64, user: i64) -> Result<bool> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM bans WHERE space_id=? AND user_id=?)", [space, user], |r| r.get(0))?)
+}
+
+/// Stop `target` from posting in the community for `minutes` (0 lifts it).
+pub fn set_timeout(db: &Connection, space: i64, actor: i64, target: i64, minutes: i64, now: i64) -> Result<()> {
+    moderate(db, space, actor, target)?;
+    if actor == target || !(0..=10_080).contains(&minutes) {
+        return Err(Error::bad("Choose a timeout up to 7 days for another member."));
+    }
+    if minutes == 0 {
+        db.execute("DELETE FROM timeouts WHERE space_id=? AND user_id=?", [space, target])?;
+    } else {
+        db.execute(
+            "INSERT INTO timeouts(space_id,user_id,until) VALUES (?,?,?)
+             ON CONFLICT(space_id,user_id) DO UPDATE SET until=excluded.until",
+            [space, target, now + minutes * 60],
+        )?;
+    }
+    Ok(())
+}
+
+fn check_timeout(db: &Connection, space: i64, user: i64, now: i64) -> Result<()> {
+    let timed_out: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM timeouts WHERE space_id=? AND user_id=? AND until>?)",
+        [space, user, now],
+        |r| r.get(0),
+    )?;
+    if timed_out {
+        return Err(Error::forbidden("A moderator has timed you out of this community for now."));
+    }
+    Ok(())
 }
 
 pub fn manager(db: &Connection, space: i64, user: i64) -> Result<String> {
@@ -450,13 +525,16 @@ pub fn group_leave(db: &Connection, room: i64, user: i64) -> Result<()> {
 pub fn members(db: &Connection, space: i64, user: i64) -> Result<Vec<Member>> {
     role(db, space, user)?;
     let mut statement = db.prepare(
-        "SELECT u.id,u.handle,u.name,u.avatar,m.role FROM members m JOIN public_users u ON u.id=m.user_id
+        "SELECT u.id,u.handle,u.name,u.avatar,m.role,
+                (SELECT until FROM timeouts t WHERE t.space_id=m.space_id AND t.user_id=m.user_id AND t.until>unixepoch())
+         FROM members m JOIN public_users u ON u.id=m.user_id
          WHERE m.space_id=? ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'moderator' THEN 1 ELSE 2 END,u.name COLLATE NOCASE",
     )?;
     let rows = statement.query_map([space], |r| {
         Ok(Member {
             user: User::from_row(r)?,
             role: r.get(4)?,
+            timeout: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -578,7 +656,10 @@ pub struct Send {
 
 pub fn send(db: &mut Connection, room: i64, user: i64, input: Send, now: i64) -> Result<Message> {
     let tx = db.transaction()?;
-    room_access(&tx, room, user)?;
+    let (space, _) = room_access(&tx, room, user)?;
+    if let Some(space) = space {
+        check_timeout(&tx, space, user, now)?;
+    }
     let base = match &input.file {
         Some(file) => digest(&format!(
             "attachment\n{:?}\n{:?}\n{:?}\n{:x}",
@@ -970,6 +1051,34 @@ mod tests {
         assert_eq!(presence_prefs(&db, &[2]).unwrap()[&2], ("dnd".into(), "busy".into()));
         assert!(set_presence(&db, 2, "away", "").is_err());
         assert!(set_presence(&db, 2, "idle", &"x".repeat(81)).is_err());
+    }
+
+    #[test]
+    fn moderation_bans_and_timeouts() {
+        let mut db = fresh();
+        db.execute("INSERT INTO members VALUES (1,3,'moderator')", []).unwrap();
+        // members cannot moderate; moderators cannot touch owners or other moderators
+        assert!(set_timeout(&db, 1, 2, 3, 5, 100).is_err());
+        assert!(set_timeout(&db, 1, 3, 1, 5, 100).is_err());
+        assert!(ban(&mut db, 1, 3, 1).is_err());
+        assert!(set_timeout(&db, 1, 1, 1, 5, 100).is_err(), "not yourself");
+        assert!(set_timeout(&db, 1, 1, 2, 10_081, 100).is_err());
+        // a timeout blocks posting in communities until it lapses, never in direct chats
+        set_timeout(&db, 1, 3, 2, 5, 100).unwrap();
+        assert!(send(&mut db, 1, 2, plain("hi", "t1"), 101).is_err());
+        assert!(members(&db, 1, 1).unwrap().iter().find(|m| m.user.id == 2).unwrap().timeout.is_none(), "listing uses the real clock");
+        assert!(send(&mut db, 1, 2, plain("hi", "t1"), 100 + 5 * 60 + 1).is_ok());
+        set_timeout(&db, 1, 1, 2, 60, 100).unwrap();
+        set_timeout(&db, 1, 1, 2, 0, 100).unwrap();
+        assert!(send(&mut db, 2, 2, plain("again", "t2"), 101).is_ok());
+        // banning removes the member and is listed until lifted
+        ban(&mut db, 1, 3, 2).unwrap();
+        assert!(room_access(&db, 1, 2).is_err());
+        assert!(is_banned(&db, 1, 2).unwrap());
+        assert_eq!(bans(&db, 1, 1).unwrap().len(), 1);
+        assert!(bans(&db, 1, 2).is_err());
+        unban(&db, 1, 1, 2).unwrap();
+        assert!(!is_banned(&db, 1, 2).unwrap());
     }
 
     #[test]

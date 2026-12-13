@@ -123,3 +123,14 @@ CREATE TABLE IF NOT EXISTS dm_members (
     PRIMARY KEY (room_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS dm_members_user ON dm_members(user_id);
+CREATE TABLE IF NOT EXISTS bans (
+    space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    PRIMARY KEY (space_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS timeouts (
+    space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    until INTEGER NOT NULL,
+    PRIMARY KEY (space_id, user_id)
+);

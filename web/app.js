@@ -893,7 +893,7 @@ async function renderDetails(thread) {
     moderator: "Moderator · Manage rooms and invitations, and moderate messages.",
     member: "Member · Read, post, and react in community rooms.",
   })[space.role]));
-  if (canManage(space)) block.append(button("Create invitation", "secondary", () => invite(space)));
+  if (canManage(space)) block.append(button("Create invitation", "secondary", () => invite(space)), button("Banned people", "secondary", () => showBans(space)));
   if (space.role === "owner") {
     const link = node("a", "text-button", "Export community");
     link.href = `/api/spaces/${space.id}/export`;
@@ -909,7 +909,7 @@ async function renderDetails(thread) {
     for (const member of members) {
       const row = node("div", "member-row");
       const meta = node("div", "member-meta");
-      meta.append(button(member.user.name, "member-label member-name", () => openProfile(member.user.id)), node("span", "member-role", member.role));
+      meta.append(button(member.user.name, "member-label member-name", () => openProfile(member.user.id)), node("span", "member-role", member.timeout ? `${member.role} · timed out` : member.role));
       row.append(avatarWithStatus(member.user.name, member.user.id, "mini", member.user.avatar), meta);
       if (member.user.id !== home.user.id) {
         row.append(button(`Message ${member.user.name}`, "small-icon", () => openDirect(member.user.handle), "chat"));
@@ -1065,6 +1065,19 @@ function manageMember(space, member) {
     }, "They will lose access to this community. Existing invitation codes will also expire.",
     [button("Cancel", "secondary", () => manageMember(space, member))]);
   }));
+  const back = () => manageMember(space, member);
+  actions.prepend(
+    button("Ban", "secondary danger", () => formDialog(`Ban ${member.user.name}?`, [], "Ban", async () => {
+      await api(`${route}/ban`, "POST", {});
+      await finish();
+    }, "They lose access now and cannot rejoin with an invitation until a moderator lifts the ban.", [button("Cancel", "secondary", back)])),
+    button(member.timeout ? "Change timeout" : "Timeout", "secondary", () => formDialog(`Timeout ${member.user.name}`, [
+      { name: "minutes", label: "Duration", options: [["5", "5 minutes"], ["60", "1 hour"], ["1440", "1 day"], ["10080", "7 days"], ["0", "Lift timeout"]] },
+    ], "Apply", async values => {
+      await api(`${route}/timeout`, "POST", { minutes: Number(values.minutes) });
+      await finish();
+    }, "They can read but not post in this community's rooms until it ends.", [button("Cancel", "secondary", back)])),
+  );
   form.append(error, actions);
   form.addEventListener("submit", async e => {
     e.preventDefault();

@@ -1,8 +1,10 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod api;
+mod backup;
 #[cfg(windows)]
 mod desktop;
+mod limit;
 mod profile;
 mod store;
 mod update;
@@ -98,6 +100,9 @@ struct App {
     ready: Arc<AtomicBool>,
     typing: Arc<Mutex<Typing>>,
     seen: Arc<Mutex<HashMap<i64, std::time::Instant>>>,
+    limits: Arc<limit::Limiter>,
+    /// Trust X-Forwarded-For: set when Cyrus listens on loopback behind an HTTPS reverse proxy.
+    proxied: bool,
 }
 
 impl App {
@@ -508,7 +513,10 @@ async fn prepare(
         ready: Arc::new(AtomicBool::new(!wait_for_window)),
         typing: Arc::default(),
         seen: Arc::default(),
+        limits: Arc::default(),
+        proxied: settings.bind.ip().is_loopback() && uri.scheme_str() == Some("https"),
     };
+    backup::spawn(app.db.clone(), settings.data.join("backups"));
     Ok((listener, app))
 }
 
@@ -518,7 +526,7 @@ async fn serve(
     on_stop: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<()> {
     let shutdown = app.shutdown.clone();
-    axum::serve(listener, router(app))
+    axum::serve(listener, router(app).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async move {
             shutdown.notified().await;
             on_stop();

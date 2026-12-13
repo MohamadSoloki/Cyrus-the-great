@@ -132,6 +132,12 @@ cyrus --bind 127.0.0.1:8787 --origin https://chat.example.org --no-open
 
 Each user creates their own Cyrus account at that address. The configured public origin is used to validate browser requests and mark sign-in cookies Secure.
 
+Safety for a public instance:
+
+- Cyrus limits sign-in attempts (per address and per handle), new accounts (5 per address per hour) and message bursts. With an HTTPS origin on a loopback listener, it reads the client address from the last `X-Forwarded-For` entry, so make your proxy set that header.
+- Owners and moderators can time a member out (up to 7 days), remove them, or ban them. A banned person cannot rejoin with an invitation until a moderator lifts the ban under **Banned people**.
+- Cyrus writes a copy of the database to `backups/` inside its data folder at start and once a day, and keeps the newest 7. Restore by stopping Cyrus and replacing `cyrus.sqlite3` with a copy.
+
 ## Architecture
 
 A message command and its room event commit in one SQLite transaction. The WebSocket tells authorized room clients to catch up over HTTP. The replay log retains message IDs rather than copying message bodies. The same membership rules protect room history, search, live updates, and exports. The server bounds event retention and downstream socket writes so clients can recover with a snapshot.

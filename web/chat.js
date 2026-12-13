@@ -423,3 +423,22 @@ async function groupDetails(thread, about) {
     about.after(roster);
   } catch (error) { toast(error.message); }
 }
+
+async function showBans(space) {
+  try {
+    const banned = await api(`/spaces/${space.id}/bans`);
+    const list = node("div", "detail-block");
+    if (!banned.length) list.append(node("p", "", "Nobody is banned."));
+    for (const person of banned) {
+      const row = node("div", "member-row");
+      const meta = node("div", "member-meta");
+      meta.append(node("span", "member-label", person.name), node("span", "member-role", `@${person.handle}`));
+      row.append(meta, button("Unban", "secondary", async () => {
+        try { await api(`/spaces/${space.id}/bans/${person.id}`, "DELETE"); row.remove(); }
+        catch (error) { toast(error.message); }
+      }));
+      list.append(row);
+    }
+    dialog("Banned people", [list]);
+  } catch (error) { toast(error.message); }
+}
