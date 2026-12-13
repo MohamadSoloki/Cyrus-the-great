@@ -1,13 +1,19 @@
 "use strict";
 
-const streamQuality = {
-  hd: { width:1280, height:720, fps:30, bitrate:3_500_000 },
-  full: { width:1920, height:1080, fps:60, bitrate:9_000_000 },
-  quad: { width:2560, height:1440, fps:60, bitrate:16_000_000 },
-  ultra: { width:3840, height:2160, fps:60, bitrate:30_000_000 },
+// Resolution (by height) and frame rate are chosen separately; the bitrate follows from both.
+const resolutions = {
+  720: { width:1280, bitrate:3_500_000 },
+  1080: { width:1920, bitrate:6_000_000 },
+  1440: { width:2560, bitrate:10_700_000 },
+  2160: { width:3840, bitrate:20_000_000 },
 };
+const frameRates = { 15:0.7, 30:1, 60:1.5 };
+
+function streamSpec(height, fps) {
+  return { width:resolutions[height].width, height:Number(height), fps:Number(fps), bitrate:Math.round(resolutions[height].bitrate * frameRates[fps]) };
+}
+
 const mediaSlots = ["mic", "camera", "screen", "screen_audio"];
-const qualityOrder = ["hd", "full", "quad", "ultra"];
 const speakingLevel = 0.045;
 let voiceCall = null;
 let voiceAudioContext = null;
@@ -130,16 +136,22 @@ function voiceControls() {
   });
   $("voice-settings").addEventListener("click", showVoiceSettings);
   $("voice-join-settings").addEventListener("click", showVoiceSettings);
-  $("voice-quality").addEventListener("change", () => {
-    try { localStorage.setItem("cyrus.voice.quality", $("voice-quality").value); } catch {}
-  });
+  for (const [id, key] of [["voice-quality", "quality"], ["voice-fps", "fps"]]) {
+    $(id).addEventListener("change", () => {
+      try { localStorage.setItem(`cyrus.voice.${key}`, $(id).value); } catch {}
+    });
+  }
 }
 
 function initVoice() {
   voiceControls();
   try {
+    // Earlier versions saved one preset name for both settings.
+    const presets = { hd:["720", "30"], full:["1080", "60"], quad:["1440", "60"], ultra:["2160", "60"] };
     const saved = localStorage.getItem("cyrus.voice.quality");
-    if (Object.hasOwn(streamQuality, saved)) $("voice-quality").value = saved;
+    const [height, rate] = presets[saved] ?? [saved, localStorage.getItem("cyrus.voice.fps")];
+    if (Object.hasOwn(resolutions, height)) $("voice-quality").value = height;
+    if (Object.hasOwn(frameRates, rate)) $("voice-fps").value = rate;
   } catch {}
   window.addEventListener("pagehide", () => leaveVoice());
   const editable = target => target instanceof Element && target.closest("input, textarea, select, [contenteditable='true']");
@@ -234,7 +246,7 @@ function joinVoice(muted) {
   }
   leaveVoice();
   const call = {
-    room, socket:null, id:null, peers:new Map(), tracks:{}, selected:"full", state:"Connecting",
+    room, socket:null, id:null, peers:new Map(), tracks:{}, resolution:"1080", fps:"60", state:"Connecting",
     muted, deaf:false, pttDown:false, meter:null, notice:"", micPending:false, cameraPending:false, sharePending:false,
     audioBlocked:false, retries:0, retryTimer:null, iceServers:[], capacity:4,
   };
@@ -337,7 +349,7 @@ function createVoicePeer(call, member) {
   const peer = {
     member, pc, offerer:call.id < member.id, work:Promise.resolve(), pendingIce:[],
     audio:{}, received:{}, recovery:null, attemptedRestart:false, problem:false,
-    meter:null, viewerCap:null, viewQuality:"auto",
+    meter:null, viewerCap:{}, viewHeight:"auto", viewFps:"auto",
   };
   call.peers.set(member.id, peer);
   pc.onicecandidate = event => {
@@ -445,7 +457,10 @@ async function readRtc(call, peer, data) {
     await flushVoiceIce(peer);
     await tuneVoiceSenders(call, peer);
   } else if (data.kind === "quality") {
-    peer.viewerCap = Object.hasOwn(streamQuality, data.level) ? data.level : null;
+    peer.viewerCap = {
+      height: Object.hasOwn(resolutions, String(data.height)) ? Number(data.height) : null,
+      fps: Object.hasOwn(frameRates, String(data.fps)) ? Number(data.fps) : null,
+    };
     await tuneVoiceSenders(call, peer);
   } else if (data.kind === "restart" && peer.offerer && pc.connectionState !== "connected") {
     await offerVoice(call, peer, true);
@@ -459,8 +474,7 @@ async function flushVoiceIce(peer) {
 }
 
 async function tuneVoiceSenders(call, peer) {
-  const capped = peer.viewerCap && qualityOrder.indexOf(peer.viewerCap) < qualityOrder.indexOf(call.selected);
-  const quality = streamQuality[capped ? peer.viewerCap : call.selected];
+  const quality = streamSpec(Math.min(call.resolution, peer.viewerCap.height ?? Infinity), Math.min(call.fps, peer.viewerCap.fps ?? Infinity));
   const caps = [
     { maxBitrate:96_000 }, { maxBitrate:4_000_000, maxFramerate:30 },
     { maxBitrate:quality.bitrate, maxFramerate:quality.fps }, { maxBitrate:160_000 },
@@ -598,8 +612,9 @@ async function toggleShare() {
     return;
   }
   call.sharePending = true;
-  call.selected = $("voice-quality").value;
-  const {width,height,fps} = streamQuality[call.selected];
+  call.resolution = $("voice-quality").value;
+  call.fps = $("voice-fps").value;
+  const {width,height,fps} = streamSpec(call.resolution, call.fps);
   paintVoice();
   try {
     const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -661,26 +676,28 @@ function createVoiceTile(key) {
   volume.type = "range";
   volume.min = "0";
   volume.max = "100";
-  const quality = node("select", "voice-view-quality");
-  for (const [value, label] of [["auto", "Quality: Auto"], ["hd", "720p · 30 fps"], ["full", "1080p · 60 fps"], ["quad", "1440p · 60 fps"], ["ultra", "4K · 60 fps"]]) {
-    const option = node("option", "", label);
-    option.value = value;
-    quality.append(option);
-  }
-  tools.append(icon("speaker"), volume, quality);
+  const makeSelect = (name, choices) => {
+    const select = node("select", name);
+    for (const [value, label] of choices) select.append(Object.assign(node("option", "", label), { value }));
+    return select;
+  };
+  const quality = makeSelect("voice-view-quality", [["auto", "Quality: Auto"], ["720", "720p"], ["1080", "1080p"], ["1440", "1440p"], ["2160", "4K"]]);
+  const rate = makeSelect("voice-view-fps", [["auto", "FPS: Auto"], ["15", "15 fps"], ["30", "30 fps"], ["60", "60 fps"]]);
+  tools.append(icon("speaker"), volume, quality, rate);
   container.append(viewport, footer, tools);
   container.dataset.voiceTile = key;
-  const tile = { container, video, placeholder, title, caption, fullscreen, tools, volume, quality, source:null, peer:null, userId:null };
+  const tile = { container, video, placeholder, title, caption, fullscreen, tools, volume, quality, rate, source:null, peer:null, userId:null };
   volume.addEventListener("input", () => {
     voiceVolumes[tile.userId] = Number(volume.value);
     try { localStorage.setItem("cyrus.voice.volumes", JSON.stringify(voiceVolumes)); } catch {}
     volume.title = `${volume.value}%`;
     for (const peer of voiceCall?.peers.values() ?? []) if (peer.member.user.id === tile.userId) applyPeerAudio(peer);
   });
-  quality.addEventListener("change", () => {
+  for (const select of [quality, rate]) select.addEventListener("change", () => {
     if (!tile.peer || !voiceCall) return;
-    tile.peer.viewQuality = quality.value;
-    relay(voiceCall, tile.peer, { kind:"quality", level:quality.value });
+    tile.peer.viewHeight = quality.value;
+    tile.peer.viewFps = rate.value;
+    relay(voiceCall, tile.peer, { kind:"quality", height:quality.value, fps:rate.value });
   });
   return tile;
 }
@@ -696,7 +713,7 @@ function paintVoiceTile(info) {
   tile.peer = info.peer || null;
   tile.userId = info.user.id;
   tile.volume.hidden = !info.peer || info.screen;
-  tile.quality.hidden = !info.peer || !info.screen;
+  tile.quality.hidden = tile.rate.hidden = !info.peer || !info.screen;
   tile.tools.hidden = tile.volume.hidden && tile.quality.hidden;
   if (!tile.volume.hidden) {
     if (document.activeElement !== tile.volume) tile.volume.value = String(volumeFor(info.user.id));
@@ -704,8 +721,10 @@ function paintVoiceTile(info) {
     tile.volume.setAttribute("aria-label", `Volume for ${info.user.name}`);
   }
   if (!tile.quality.hidden) {
-    if (document.activeElement !== tile.quality) tile.quality.value = info.peer.viewQuality;
+    if (document.activeElement !== tile.quality) tile.quality.value = info.peer.viewHeight;
+    if (document.activeElement !== tile.rate) tile.rate.value = info.peer.viewFps;
     tile.quality.setAttribute("aria-label", `Stream quality for ${info.user.name}`);
+    tile.rate.setAttribute("aria-label", `Stream frame rate for ${info.user.name}`);
   }
   tile.video.hidden = !info.stream;
   tile.placeholder.hidden = Boolean(info.stream);
@@ -803,7 +822,7 @@ function paintVoice() {
   voiceControl("voice-camera", call.tracks.camera ? "Turn off camera" : "Turn on camera", Boolean(call.tracks.camera));
   $("voice-mute").disabled = call.micPending || call.deaf;
   $("voice-camera").disabled = call.cameraPending || !call.id;
-  $("voice-quality").disabled = call.sharePending || Boolean(call.tracks.screen);
+  $("voice-quality").disabled = $("voice-fps").disabled = call.sharePending || Boolean(call.tracks.screen);
   $("voice-share").disabled = call.sharePending || !call.id;
   $("voice-share").setAttribute("aria-pressed", String(Boolean(call.tracks.screen)));
   $("voice-share-label").textContent = call.tracks.screen ? "Stop sharing" : "Share screen";

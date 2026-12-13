@@ -69,7 +69,7 @@ The palette catalog uses original Cyrus colors and names. REA inspection of Disc
 ### Voice and screen sharing
 
 1. In a community, select **Create room** and set **Room type** to **Voice**. Open the room and choose **Join voice** or **Join muted**.
-2. Select a stream quality from 720p at 30 fps through **4K at 60 fps**. Click **Share screen** and choose the screen, application, or tab in your browser. Enable source audio in the browser picker if it is available.
+2. Pick a resolution (720p, 1080p, 1440p or 4K) and a frame rate (15, 30 or 60 fps) separately; the bitrate follows from both. Viewers can lower either one for their own copy of a stream. Click **Share screen** and choose the screen, application, or tab in your browser. Enable source audio in the browser picker if it is available.
    Cyrus prefers H.264 when this device reports a hardware video encoder, so the graphics card does the encoding instead of the CPU. While you share, a line under the call controls shows your resolution, frame rate, codec, whether a graphics card or the CPU encodes, and whether the CPU or network is limiting quality.
 3. Use the camera, microphone, and deafen controls independently. Use the sidebar voice controls to return to the call or disconnect while viewing another room.
 

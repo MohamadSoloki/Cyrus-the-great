@@ -132,7 +132,9 @@
                 <button type="button" class="icon-button" id="voice-camera" aria-label="Turn on camera" title="Turn on camera" data-icon="camera"></button>
                 <button type="button" class="icon-button" id="voice-settings" aria-label="Voice settings" title="Voice settings" data-icon="settings"></button>
                 <div class="voice-quality"><label class="sr-only" for="voice-quality">Stream quality</label>
-                  <select id="voice-quality"><option value="hd">720p · 30 fps</option><option value="full" selected>1080p · 60 fps</option><option value="quad">1440p · 60 fps</option><option value="ultra">4K · 60 fps</option></select>
+                  <select id="voice-quality"><option value="720">720p</option><option value="1080" selected>1080p</option><option value="1440">1440p</option><option value="2160">4K</option></select>
+                  <label class="sr-only" for="voice-fps">Stream frame rate</label>
+                  <select id="voice-fps"><option value="15">15 fps</option><option value="30">30 fps</option><option value="60" selected>60 fps</option></select>
                 </div>
                 <button type="button" class="tool-button" id="voice-share"><span data-icon="screen"></span><span id="voice-share-label">Share screen</span></button>
                 <button type="button" class="icon-button danger" id="voice-leave" aria-label="Leave voice" title="Leave voice" data-icon="phone_off"></button>
