@@ -316,6 +316,7 @@ function renderSidebar() {
   $("room-button").hidden = !canManage(space);
   const roomButton = item => {
     const row = navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice, item.unread_count, item.mentions);
+    if (item.voice) row.addEventListener("dblclick", async () => { await openRoom(item.id); joinVoice(false); });
     if (!item.voice_users?.length) return row;
     const group = node("div", "voice-channel");
     const members = node("ul", "voice-members");
