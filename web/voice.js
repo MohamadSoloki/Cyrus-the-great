@@ -227,7 +227,7 @@ async function paintShareStats() {
 
 function joinVoice(muted) {
   const room = current?.room;
-  if (!room?.voice || voiceCall?.room.id === room.id) return;
+  if (!room || !(room.voice || room.space_id === null) || voiceCall?.room.id === room.id) return;
   if (!window.isSecureContext || !window.RTCPeerConnection || !navigator.mediaDevices) {
     toast("Open Cyrus on localhost or HTTPS in a browser with WebRTC support.");
     return;
@@ -739,12 +739,20 @@ function paintVoice() {
   $("voice-dock").hidden = !call;
   $("voice-dock-label").textContent = call ? `${call.room.name} · ${call.state}` : "";
   const room = current?.room;
-  if (!room?.voice) { clearVoiceTiles(); return; }
-  const attached = call?.room.id === room.id;
+  // Voice rooms always show the stage; a direct or group chat shows it only while a call is live.
+  const direct = Boolean(room) && room.space_id === null;
+  const attached = Boolean(room) && call?.room.id === room.id;
+  const others = direct ? (room.voice_users || []).filter(person => person.id !== home?.user.id) : [];
+  const stage = Boolean(room) && (room.voice || (direct && (attached || room.voice_users?.length > 0)));
+  $("voice-stage").hidden = !stage;
+  $("voice-stage").classList.toggle("compact", direct);
+  $("call-button").hidden = !direct;
+  $("call-button").disabled = attached;
+  if (!stage) { clearVoiceTiles(); return; }
   $("voice-join").hidden = attached;
   $("voice-session").hidden = !attached;
-  $("voice-room-title").textContent = room.name;
-  $("voice-room-topic").textContent = room.topic || "Talk with people in this room or share your screen.";
+  $("voice-room-title").textContent = direct ? (others.length ? `${others.map(person => person.name).join(", ")} ${others.length > 1 ? "are" : "is"} in a call` : `Call ${room.name}`) : room.name;
+  $("voice-room-topic").textContent = direct ? "Join to talk or share your screen." : room.topic || "Talk with people in this room or share your screen.";
   const tiles = $("voice-tiles");
   if (!attached || !home) {
     clearVoiceTiles();

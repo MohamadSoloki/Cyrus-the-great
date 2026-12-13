@@ -266,11 +266,11 @@ function directRow(item, active) {
   top.append(node("span", "nav-label", item.name));
   if (item.last) top.append(node("time", "dm-time", listTime(item.last.created)));
   const bottom = node("span", "dm-bottom");
-  bottom.append(node("span", "dm-preview", item.last ? previewText(item.last) : "No messages yet"));
+  bottom.append(node("span", "dm-preview", item.voice_users?.length ? "📞 Call in progress" : item.last ? previewText(item.last) : "No messages yet"));
   if (item.unread_count) bottom.append(badge(item.unread_count, item.mentions));
   const text = node("span", "dm-text");
   text.append(top, bottom);
-  el.replaceChildren(avatarWithStatus(item.name, item.peer_id || item.id, "nav-icon", item.peer_avatar), text);
+  el.replaceChildren(item.group ? avatar(item.name, item.id, "nav-icon") : avatarWithStatus(item.name, item.peer_id || item.id, "nav-icon", item.peer_avatar), text);
   if (item.id === active) el.setAttribute("aria-current", "true");
   if (item.unread_count) el.classList.add("has-unread");
   el.setAttribute("aria-label", `${item.name}${item.unread_count ? `, ${item.unread_count} unread` : ""}${item.last ? `. ${previewText(item.last)}` : ""}`);
@@ -367,6 +367,7 @@ async function refreshHome() {
       }
       if (!currentSpace()) selectedSpace = null;
       renderSidebar();
+      paintVoice();
     } catch (error) {
       if (error.status === 401) showAuth();
       else throw error;
@@ -423,9 +424,9 @@ async function openRoom(id) {
   $("welcome").hidden = true;
   $("thread-name").textContent = room.name;
   paintMute();
-  $("thread-context").textContent = currentSpace()?.name || "Direct message";
+  $("thread-context").textContent = currentSpace()?.name || (room.group ? "Group" : "Direct message");
   $("thread-icon").replaceChildren(icon(room.voice ? "speaker" : room.space_id ? "hash" : "chat"));
-  $("voice-stage").hidden = !room.voice;
+  $("voice-stage").hidden = true;
   $("timeline").hidden = room.voice;
   $("composer").parentElement.hidden = room.voice;
   $("search-button").hidden = room.voice;
@@ -449,6 +450,7 @@ async function openRoom(id) {
   setDetails(detailsOpen);
   setSidebar(false);
   renderSidebar();
+  paintVoice();
   status("Connecting");
   connect(thread);
   await sync(thread);
@@ -874,13 +876,14 @@ async function renderDetails(thread) {
   if (!current || current !== thread || $("details").hidden) return;
   const space = currentSpace();
   const about = node("section", "detail-block");
-  about.append(node("h3", "", space ? "Room topic" : "Direct message"),
-    node("p", "", thread.room.topic || (space ? "No topic has been set." : `Only you and ${thread.room.name} can see this conversation.`)));
+  about.append(node("h3", "", space ? "Room topic" : thread.room.group ? "Group" : "Direct message"),
+    node("p", "", thread.room.topic || (space ? "No topic has been set." : thread.room.group ? "Only the people listed here can see this group." : `Only you and ${thread.room.name} can see this conversation.`)));
   $("details-content").replaceChildren(about);
   if (!thread.room.voice) {
     about.append(button("Shared files", "secondary", () => showSharedFiles(thread)));
   }
   if (!space) {
+    if (thread.room.group) groupDetails(thread, about);
     if (thread.room.peer_id) about.append(button("View profile", "secondary", () => openProfile(thread.room.peer_id)));
     return;
   }
@@ -1136,6 +1139,8 @@ $("join-button").addEventListener("click", joinCommunity);
 $("create-button").addEventListener("click", createCommunity);
 $("room-button").addEventListener("click", createRoom);
 $("direct-button").addEventListener("click", directMessage);
+$("group-button").addEventListener("click", newGroup);
+$("call-button").addEventListener("click", () => joinVoice(false));
 $("nav-toggle").addEventListener("click", () => setSidebar(!$("sidebar").classList.contains("open")));
 $("details-button").addEventListener("click", () => setDetails(!detailsOpen));
 $("close-details").addEventListener("click", () => setDetails(false));

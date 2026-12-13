@@ -346,7 +346,21 @@ async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
     .await;
 }
 
-async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: i64, user: User) {
+/// Tell whoever can see this call that someone joined or left it.
+async fn announce(app: &App, room: i64, space: Option<i64>) {
+    match space {
+        Some(space) => app.signal(Signal::Space(space)),
+        None => {
+            if let Ok(users) = app.db(move |db| store::audience(db, room)).await {
+                for id in users {
+                    app.signal(Signal::User(id));
+                }
+            }
+        }
+    }
+}
+
+async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: Option<i64>, user: User) {
     let mut changes = app.changes.subscribe();
     let user_id = user.id;
     let check = || auth.run(&app, move |db, user| store::voice_access(db, room, user.id));
@@ -370,7 +384,7 @@ async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: 
         close(&mut socket, 4001, "This voice room is full").await;
         return;
     }
-    app.signal(Signal::Space(space));
+    announce(&app, room, space).await;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(12));
     heartbeat.tick().await;
     let mut window = Instant::now();
@@ -379,7 +393,7 @@ async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: 
         tokio::select! {
             changed = changes.recv() => {
                 let recheck = match changed {
-                    Ok(Signal::Space(id)) => id == space,
+                    Ok(Signal::Space(id)) => Some(id) == space,
                     Ok(Signal::User(id)) => id == user_id,
                     Ok(Signal::Room(_) | Signal::Typing(_)) => false,
                     Err(broadcast::error::RecvError::Lagged(_)) => true,
@@ -415,7 +429,7 @@ async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: 
         }
     }
     app.voice.remove(room, &id);
-    app.signal(Signal::Space(space));
+    announce(&app, room, space).await;
 }
 
 #[cfg(test)]

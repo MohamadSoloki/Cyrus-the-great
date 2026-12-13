@@ -75,6 +75,11 @@ function applyHome(previous, next) {
   if (presenceOf(next.user.id).status === "dnd") return;
   for (const room of next.rooms) {
     const before = previous.rooms.find(item => item.id === room.id);
+    const caller = room.space_id === null && before && !before.voice_users?.length && room.voice_users?.find(person => person.id !== next.user.id);
+    if (caller && !room.voice_users.some(person => person.id === next.user.id)) {
+      const ring = new Notification(room.group ? room.name : caller.name, { body: `${caller.name} started a call`, tag: `call-${room.id}`, icon: "/cyrus.svg" });
+      ring.addEventListener("click", () => { window.focus(); ring.close(); openRoom(room.id); });
+    }
     if (!before || room.voice || !room.last || room.last.mine || room.unread_count <= before.unread_count) continue;
     const mention = room.mentions > before.mentions;
     if (muted.has(room.id) && !mention) continue;

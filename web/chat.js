@@ -386,3 +386,40 @@ function initChat() {
   });
   document.addEventListener("keydown", event => { if (event.key === "Escape") closePicker(); });
 }
+
+function newGroup() {
+  formDialog("New group", [
+    { label: "Group name", name: "name", max: 60 },
+    { label: "People (handles separated by spaces or commas)", name: "handles", max: 400, placeholder: "alice bobby carol" },
+  ], "Create group", async values => {
+    const handles = values.handles.toLowerCase().split(/[\s,@]+/).filter(Boolean);
+    const result = await api("/groups", "POST", { name: values.name, handles });
+    await refreshHome();
+    await openRoom(result.room_id);
+  }, "Add 2 to 9 people. Anyone in the group can add more later.");
+}
+
+async function groupDetails(thread, about) {
+  about.append(button("Add person", "secondary", () => formDialog("Add person", [{ label: "Handle", name: "handle", max: 24 }], "Add", async values => {
+    await api(`/rooms/${thread.room.id}/people`, "POST", { handle: values.handle.replace(/^@/, "") });
+    if (current === thread) renderDetails(thread);
+  })));
+  about.append(button("Leave group", "secondary", () => formDialog("Leave group?", [], "Leave group", async () => {
+    await api(`/rooms/${thread.room.id}/leave`, "POST", {});
+    await refreshHome();
+  }, "You will stop receiving this group's messages. Someone in the group can add you again.", [button("Cancel", "secondary", () => $("dialog").close())])));
+  try {
+    const people = await api(`/rooms/${thread.room.id}/people`);
+    if (!about.isConnected || current !== thread) return;
+    const roster = node("section", "detail-block");
+    roster.append(node("h3", "", `People · ${people.length}`));
+    for (const person of people) {
+      const row = node("div", "member-row");
+      const meta = node("div", "member-meta");
+      meta.append(button(person.name, "member-label member-name", () => openProfile(person.id)), node("span", "member-role", `@${person.handle}`));
+      row.append(avatarWithStatus(person.name, person.id, "mini", person.avatar), meta);
+      roster.append(row);
+    }
+    about.after(roster);
+  } catch (error) { toast(error.message); }
+}

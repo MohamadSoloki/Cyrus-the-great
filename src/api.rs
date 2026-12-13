@@ -49,6 +49,9 @@ pub fn routes() -> Router<App> {
         )
         .route("/spaces/{space}/export", get(export_space))
         .route("/direct", post(open_direct))
+        .route("/groups", post(create_group))
+        .route("/rooms/{room}/people", get(group_people).post(group_add))
+        .route("/rooms/{room}/leave", post(group_leave))
         .route("/rooms/{room}/history", get(history))
         .route("/rooms/{room}/files", get(shared_files))
         .route("/rooms/{room}/events", get(events))
@@ -288,7 +291,7 @@ async fn home(State(app): State<App>, auth: Auth) -> Result<Json<Value>> {
             Ok((store::spaces(db, user.id)?, store::rooms(db, user.id)?, user, prefs))
         })
         .await?;
-    for room in rooms.iter_mut().filter(|room| room.voice) {
+    for room in rooms.iter_mut().filter(|room| room.voice || room.space_id.is_none()) {
         room.voice_users = app.voice.members(room.id);
     }
     let presence = {
@@ -1275,4 +1278,64 @@ async fn follow(
             break;
         }
     }
+}
+
+#[derive(Deserialize)]
+struct GroupInput {
+    name: String,
+    handles: Vec<String>,
+}
+
+async fn create_group(
+    State(app): State<App>,
+    auth: Auth,
+    Json(input): Json<GroupInput>,
+) -> Result<Json<Value>> {
+    if input.handles.len() > store::GROUP_MAX {
+        return Err(Error::bad("A group needs 2 to 9 other people."));
+    }
+    let handles = input.handles.into_iter().map(handle).collect::<Result<Vec<_>>>()?;
+    let (room, people) = auth
+        .run(&app, move |db, user| store::create_group(db, user.id, &input.name, &handles))
+        .await?;
+    for id in people {
+        app.signal(Signal::User(id));
+    }
+    Ok(Json(json!({"room_id": room})))
+}
+
+async fn group_people(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+) -> Result<Json<Vec<store::User>>> {
+    auth.run(&app, move |db, user| Ok(Json(store::group_people(db, room, user.id)?)))
+        .await
+}
+
+async fn group_add(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+    Json(input): Json<DirectInput>,
+) -> Result<StatusCode> {
+    let handle = handle(input.handle)?;
+    let added = auth
+        .run(&app, move |db, user| store::group_add(db, room, user.id, &handle))
+        .await?;
+    app.signal(Signal::User(added));
+    wake(&app, room, added).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn group_leave(State(app): State<App>, auth: Auth, Path(room): Path<i64>) -> Result<StatusCode> {
+    let me = auth
+        .run(&app, move |db, user| {
+            store::group_leave(db, room, user.id)?;
+            Ok(user.id)
+        })
+        .await?;
+    app.signal(Signal::User(me));
+    wake(&app, room, me).await;
+    Ok(StatusCode::NO_CONTENT)
 }

@@ -117,3 +117,9 @@ CREATE TABLE IF NOT EXISTS presence_prefs (
     status TEXT NOT NULL DEFAULT 'online' CHECK (status IN ('online', 'idle', 'dnd', 'invisible')),
     note TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS dm_members (
+    room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    PRIMARY KEY (room_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS dm_members_user ON dm_members(user_id);

@@ -35,6 +35,7 @@ pub struct Room {
     pub peer_id: Option<i64>,
     pub peer_avatar: Option<String>,
     pub voice: bool,
+    pub group: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub voice_users: Vec<User>,
 }
@@ -214,7 +215,8 @@ pub fn room_access(db: &Connection, room: i64, user: i64) -> Result<(Option<i64>
     db.query_row(
         "SELECT r.space_id,r.revision FROM rooms r WHERE r.id=?1 AND (
           EXISTS(SELECT 1 FROM members WHERE space_id=r.space_id AND user_id=?2)
-          OR EXISTS(SELECT 1 FROM direct WHERE room_id=r.id AND ?2 IN (first_user,second_user)))",
+          OR EXISTS(SELECT 1 FROM direct WHERE room_id=r.id AND ?2 IN (first_user,second_user))
+          OR EXISTS(SELECT 1 FROM dm_members WHERE room_id=r.id AND user_id=?2))",
         params![room, user],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
@@ -227,7 +229,8 @@ pub fn audience(db: &Connection, room: i64) -> Result<Vec<i64>> {
     let mut statement = db.prepare(
         "SELECT m.user_id FROM rooms r JOIN members m ON m.space_id=r.space_id WHERE r.id=?1
          UNION SELECT first_user FROM direct WHERE room_id=?1
-         UNION SELECT second_user FROM direct WHERE room_id=?1",
+         UNION SELECT second_user FROM direct WHERE room_id=?1
+         UNION SELECT user_id FROM dm_members WHERE room_id=?1",
     )?;
     let rows = statement.query_map([room], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -239,7 +242,8 @@ pub fn visible_users(db: &Connection, user: i64) -> Result<Vec<i64>> {
         "SELECT ?1 UNION
          SELECT m.user_id FROM members m WHERE m.space_id IN (SELECT space_id FROM members WHERE user_id=?1)
          UNION SELECT second_user FROM direct WHERE first_user=?1
-         UNION SELECT first_user FROM direct WHERE second_user=?1",
+         UNION SELECT first_user FROM direct WHERE second_user=?1
+         UNION SELECT user_id FROM dm_members WHERE room_id IN (SELECT room_id FROM dm_members WHERE user_id=?1)",
     )?;
     let rows = statement.query_map([user], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -302,16 +306,18 @@ pub fn rooms(db: &Connection, user: i64) -> Result<Vec<Room>> {
                 AND m.user_id!=?1 AND m.id>COALESCE(rd.last_message,0)),
          peer.id,peer.avatar,
          EXISTS(SELECT 1 FROM voice_rooms WHERE room_id=r.id),
-         lm.content,lf.name,lf.voice_seconds,lm.created,lm.user_id,lu.name
+         lm.content,lf.name,lf.voice_seconds,lm.created,lm.user_id,lu.name,
+         EXISTS(SELECT 1 FROM dm_members WHERE room_id=r.id)
          FROM rooms r
          LEFT JOIN members me ON me.space_id=r.space_id AND me.user_id=?1
          LEFT JOIN direct d ON d.room_id=r.id AND ?1 IN (d.first_user,d.second_user)
          LEFT JOIN public_users peer ON peer.id=CASE WHEN d.first_user=?1 THEN d.second_user ELSE d.first_user END
+         LEFT JOIN dm_members g ON g.room_id=r.id AND g.user_id=?1
          LEFT JOIN reads rd ON rd.room_id=r.id AND rd.user_id=?1
          LEFT JOIN messages lm ON lm.id=(SELECT MAX(id) FROM messages WHERE room_id=r.id AND content IS NOT NULL)
          LEFT JOIN message_files lf ON lf.message_id=lm.id
          LEFT JOIN public_users lu ON lu.id=lm.user_id
-         WHERE me.user_id IS NOT NULL OR d.room_id IS NOT NULL ORDER BY r.id",
+         WHERE me.user_id IS NOT NULL OR d.room_id IS NOT NULL OR g.room_id IS NOT NULL ORDER BY r.id",
     )?;
     let rows = statement.query_map([user], |r| {
         let unread_count: i64 = r.get(4)?;
@@ -347,22 +353,98 @@ pub fn rooms(db: &Connection, user: i64) -> Result<Vec<Room>> {
             peer_id: r.get(6)?,
             peer_avatar: r.get(7)?,
             voice: r.get(8)?,
+            group: r.get(15)?,
             voice_users: Vec::new(),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn voice_access(db: &Connection, room: i64, user: i64) -> Result<i64> {
+/// Voice rooms belong to a community; any direct or group conversation can host a call.
+/// Returns the community, or `None` for a call in a direct or group conversation.
+pub fn voice_access(db: &Connection, room: i64, user: i64) -> Result<Option<i64>> {
     let (space, _) = room_access(db, room, user)?;
     let is_voice = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM voice_rooms WHERE room_id=?)",
         [room],
         |row| row.get::<_, bool>(0),
     )?;
-    space
-        .filter(|_| is_voice)
-        .ok_or(Error::not_found("Voice room not found."))
+    match space {
+        None => Ok(None),
+        Some(space) if is_voice => Ok(Some(space)),
+        Some(_) => Err(Error::not_found("Voice room not found.")),
+    }
+}
+
+pub const GROUP_MAX: usize = 10;
+
+fn user_by_handle(db: &Connection, handle: &str) -> Result<User> {
+    db.query_row(
+        "SELECT id,handle,name,avatar FROM public_users WHERE handle=?",
+        [handle],
+        User::from_row,
+    )
+    .optional()?
+    .ok_or(Error::not_found("No Cyrus user has that handle."))
+}
+
+pub fn create_group(db: &mut Connection, user: i64, name: &str, handles: &[String]) -> Result<(i64, Vec<i64>)> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 60 || name.contains('\0') {
+        return Err(Error::bad("Name the group with up to 60 characters."));
+    }
+    let tx = db.transaction()?;
+    let mut people = vec![user];
+    for handle in handles {
+        let id = user_by_handle(&tx, handle)?.id;
+        if !people.contains(&id) {
+            people.push(id);
+        }
+    }
+    if people.len() < 3 || people.len() > GROUP_MAX {
+        return Err(Error::bad("A group needs 2 to 9 other people."));
+    }
+    let room: i64 = tx.query_row("INSERT INTO rooms(name) VALUES (?) RETURNING id", [name], |r| r.get(0))?;
+    for id in &people {
+        tx.execute("INSERT INTO dm_members(room_id,user_id) VALUES (?,?)", [room, *id])?;
+    }
+    tx.commit()?;
+    Ok((room, people))
+}
+
+fn group_check(db: &Connection, room: i64, user: i64) -> Result<()> {
+    room_access(db, room, user)?;
+    let group = db.query_row("SELECT EXISTS(SELECT 1 FROM dm_members WHERE room_id=?)", [room], |r| r.get::<_, bool>(0))?;
+    if group { Ok(()) } else { Err(Error::not_found("Group not found.")) }
+}
+
+pub fn group_people(db: &Connection, room: i64, user: i64) -> Result<Vec<User>> {
+    group_check(db, room, user)?;
+    let mut statement = db.prepare(
+        "SELECT u.id,u.handle,u.name,u.avatar FROM dm_members g JOIN public_users u ON u.id=g.user_id
+         WHERE g.room_id=? ORDER BY u.name COLLATE NOCASE",
+    )?;
+    let rows = statement.query_map([room], User::from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn group_add(db: &mut Connection, room: i64, user: i64, handle: &str) -> Result<i64> {
+    let tx = db.transaction()?;
+    group_check(&tx, room, user)?;
+    let added = user_by_handle(&tx, handle)?.id;
+    let count: i64 = tx.query_row("SELECT COUNT(*) FROM dm_members WHERE room_id=?", [room], |r| r.get(0))?;
+    if count >= GROUP_MAX as i64 {
+        return Err(Error::bad("A group holds up to 10 people."));
+    }
+    tx.execute("INSERT OR IGNORE INTO dm_members(room_id,user_id) VALUES (?,?)", [room, added])?;
+    tx.commit()?;
+    Ok(added)
+}
+
+pub fn group_leave(db: &Connection, room: i64, user: i64) -> Result<()> {
+    group_check(db, room, user)?;
+    db.execute("DELETE FROM dm_members WHERE room_id=? AND user_id=?", [room, user])?;
+    Ok(())
 }
 
 pub fn members(db: &Connection, space: i64, user: i64) -> Result<Vec<Member>> {
@@ -686,7 +768,8 @@ fn set_mentions(tx: &Transaction<'_>, room: i64, id: i64, content: &str) -> Resu
                 "INSERT OR IGNORE INTO mentions(message_id,user_id)
                  SELECT ?1,u.id FROM users u JOIN rooms r ON r.id=?2 WHERE u.handle=?3 AND (
                    EXISTS(SELECT 1 FROM members WHERE space_id=r.space_id AND user_id=u.id)
-                   OR EXISTS(SELECT 1 FROM direct WHERE room_id=r.id AND u.id IN (first_user,second_user)))",
+                   OR EXISTS(SELECT 1 FROM direct WHERE room_id=r.id AND u.id IN (first_user,second_user))
+                   OR EXISTS(SELECT 1 FROM dm_members WHERE room_id=r.id AND user_id=u.id))",
                 params![id, room, handle],
             )?;
             seen.push(handle);
@@ -887,6 +970,43 @@ mod tests {
         assert_eq!(presence_prefs(&db, &[2]).unwrap()[&2], ("dnd".into(), "busy".into()));
         assert!(set_presence(&db, 2, "away", "").is_err());
         assert!(set_presence(&db, 2, "idle", &"x".repeat(81)).is_err());
+    }
+
+    #[test]
+    fn groups_calls_and_access() {
+        let mut db = fresh();
+        let (room, people) = create_group(&mut db, 1, " Crew ", &["two".into(), "three".into(), "two".into()]).unwrap();
+        assert_eq!(people, vec![1, 2, 3]);
+        assert!(create_group(&mut db, 1, "x", &["two".into()]).is_err());
+        assert!(create_group(&mut db, 1, "x", &["two".into(), "nobody".into()]).is_err());
+        assert!(create_group(&mut db, 1, "  ", &["two".into(), "three".into()]).is_err());
+        let rooms = rooms(&db, 2).unwrap();
+        let crew = rooms.iter().find(|r| r.id == room).unwrap();
+        assert!(crew.group && crew.name == "Crew" && crew.space_id.is_none());
+        assert!(rooms.iter().all(|r| r.id != 3), "user 2 is not part of the 1-3 direct");
+        send(&mut db, room, 2, plain("hi @three", "g1"), 10).unwrap();
+        assert_eq!(rooms_for_mentions(&db), 1);
+        // calls: group and direct rooms work, plain community rooms do not
+        assert_eq!(voice_access(&db, room, 2).unwrap(), None);
+        assert_eq!(voice_access(&db, 3, 1).unwrap(), None);
+        assert!(voice_access(&db, 1, 1).is_err());
+        assert!(voice_access(&db, room, 99).is_err());
+        // adding, listing, leaving
+        db.execute("INSERT INTO users VALUES (4,'four','Four','')", []).unwrap();
+        assert!(group_add(&mut db, room, 4, "four").is_err(), "outsiders cannot add");
+        assert_eq!(group_add(&mut db, room, 1, "four").unwrap(), 4);
+        assert_eq!(group_people(&db, room, 4).unwrap().len(), 4);
+        assert!(group_people(&db, 3, 1).is_err(), "a direct chat is not a group");
+        group_leave(&db, room, 2).unwrap();
+        assert!(room_access(&db, room, 2).is_err());
+        assert!(send(&mut db, room, 2, plain("late", "g2"), 11).is_err());
+        let mut audience = audience(&db, room).unwrap();
+        audience.sort();
+        assert_eq!(audience, vec![1, 3, 4]);
+    }
+
+    fn rooms_for_mentions(db: &Connection) -> i64 {
+        db.query_row("SELECT COUNT(*) FROM mentions WHERE user_id=3", [], |r| r.get(0)).unwrap()
     }
 
     #[test]

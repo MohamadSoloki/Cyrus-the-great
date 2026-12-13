@@ -136,7 +136,13 @@ img { display: block; }
 .welcome h1 { font-size: clamp(27px, 4.2vw, 43px); letter-spacing: -.05em; }
 .welcome p { color: var(--muted); max-width: 360px; line-height: 1.55; font-size: 14px; }
 .welcome-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; }
-.thread { display: grid; height: 100%; grid-template-rows: 48px minmax(0, 1fr) auto; }
+.thread { display: grid; height: 100%; grid-template-rows: 48px auto auto minmax(0, 1fr) auto; }
+.thread > .thread-header { grid-row: 1; }
+.thread > .pin-bar { grid-row: 2; }
+.thread > .voice-stage { grid-row: 3 / 5; }
+.thread > .voice-stage.compact { grid-row: 3; max-height: 52dvh; }
+.thread > .timeline { grid-row: 4; }
+.thread > .composer-wrap { grid-row: 5; }
 .thread-header { display: flex; align-items: center; container-type: inline-size; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); box-shadow: 0 1px 2px #0002; min-width: 0; }
 .thread-icon { display: grid; place-items: center; flex-shrink: 0; width: 24px; height: 24px; color: var(--quiet); }
 .thread-icon svg { width: 20px; height: 20px; }
@@ -234,7 +240,7 @@ dialog::backdrop { background: #142a26a0; }
   .app-layout { grid-template-columns: minmax(0, 1fr); }
   .sidebar { display: none; position: absolute; z-index: 4; width: min(312px, 92vw); top: 0; bottom: 0; box-shadow: 8px 0 24px #0004; }
   .sidebar.open { display: grid; }
-  .thread { grid-template-rows: 48px minmax(0, 1fr) auto; }
+  .thread { grid-template-rows: 48px auto auto minmax(0, 1fr) auto; }
   .thread-header, .timeline, .composer-wrap { padding-inline: 10px; }
   .thread-tools { gap: 4px; }
   .composer-note > span:first-child { display: none; }
