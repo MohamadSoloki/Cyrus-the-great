@@ -303,7 +303,8 @@ HRESULT connect_webview(const std::shared_ptr<Session> &session, ICoreWebView2Co
             args->get_PermissionKind(&kind);
             if (!local) {
                 args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
-            } else if (kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE || kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA) {
+            } else if (kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE || kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA ||
+                       kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS) {
                 args->put_State(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
             }
             return S_OK;

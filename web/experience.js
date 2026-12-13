@@ -500,9 +500,9 @@ async function showSettings(tab, saved) {
     const content = node("div", "settings-layout");
     const navigation = node("nav", "settings-navigation");
     navigation.setAttribute("aria-label", "Settings sections");
-    const panels = { profile: profileEditor(profile), appearance: appearancePanel() };
+    const panels = { profile: profileEditor(profile), appearance: appearancePanel(), status: statusPanel() };
     const tabs = {};
-    for (const [key, name] of [["profile","Profiles"],["appearance","Appearance"]]) {
+    for (const [key, name] of [["profile","Profiles"],["status","Status & alerts"],["appearance","Appearance"]]) {
       tabs[key] = button(name, "settings-tab", () => select(key));
       navigation.append(tabs[key]);
     }
@@ -517,7 +517,7 @@ async function showSettings(tab, saved) {
         panels[name].hidden = !active;
       }
     }
-    content.append(navigation, panels.profile, panels.appearance);
+    content.append(navigation, panels.profile, panels.status, panels.appearance);
     select(tab);
     dialog("User settings", [content], "settings-dialog");
   } catch (error) {

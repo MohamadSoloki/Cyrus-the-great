@@ -97,6 +97,7 @@ struct App {
     shutdown: Arc<Notify>,
     ready: Arc<AtomicBool>,
     typing: Arc<Mutex<Typing>>,
+    seen: Arc<Mutex<HashMap<i64, std::time::Instant>>>,
 }
 
 impl App {
@@ -226,6 +227,15 @@ fn router(app: App) -> Router {
             get(|| async {
                 asset(
                     include_str!("../web/chat.js"),
+                    "text/javascript; charset=utf-8",
+                )
+            }),
+        )
+        .route(
+            "/presence.js",
+            get(|| async {
+                asset(
+                    include_str!("../web/presence.js"),
                     "text/javascript; charset=utf-8",
                 )
             }),
@@ -497,6 +507,7 @@ async fn prepare(
         shutdown: Arc::new(Notify::new()),
         ready: Arc::new(AtomicBool::new(!wait_for_window)),
         typing: Arc::default(),
+        seen: Arc::default(),
     };
     Ok((listener, app))
 }

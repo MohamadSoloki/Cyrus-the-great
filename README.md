@@ -40,6 +40,8 @@ The APK is a client for a [shared Cyrus instance](#share-an-instance). The phone
 - Send, reply to, edit, delete, forward, and pin messages. React with one of 12 emoji, and add several different reactions to one message. Search the current conversation and load older messages.
 - The direct message list works like Telegram: each chat shows the last message and its time, sorts by recent activity, and shows an unread count. Rooms show an unread count and a red badge when someone mentioned you.
 - Type `@handle` to mention a community member; the composer suggests members as you type. See "Name is typing…" while someone writes, and record voice messages (up to 10 minutes) with the microphone button.
+- Status dots show who is online, idle, on do not disturb, or offline (someone who picks Invisible looks offline). Set your status and a short note in User settings, under **Status & alerts**.
+- Desktop notifications for new messages and mentions, switched on per device in **Status & alerts** (not available in the Android app yet). Mute one room with the bell in its header; do not disturb silences everything. The window title shows the unread count.
 - Catch up after a connection drops. The client resumes from a room revision or loads a snapshot when the revision has expired.
 - Review community access from the room details and export a community's roster, room structure, and visible message history as JSON.
 - Open profiles from chat and members. Customize a standard profile with an avatar and bio, or use Enhanced for a banner, palette, frame, and profile effect.

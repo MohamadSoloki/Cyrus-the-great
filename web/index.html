@@ -11,6 +11,7 @@
   <script src="/voice.js" defer></script>
   <script src="/outbox.js" defer></script>
   <script src="/chat.js" defer></script>
+  <script src="/presence.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -74,7 +75,7 @@
           </div>
           <footer class="user-panel">
             <button id="profile-button" class="profile-button" type="button" aria-label="Your profile">
-              <span class="avatar mini" id="profile-avatar"></span>
+              <span class="avatar-wrap"><span class="avatar mini" id="profile-avatar"></span><i class="presence-dot" data-user="" id="profile-dot"></i></span>
               <span class="profile-meta"><span id="profile-name"></span><span id="connection-wrap" class="connection"><span class="status-dot"></span><span id="connection">Ready</span></span></span>
             </button>
             <button id="settings-button" type="button" class="icon-button" aria-label="User settings" title="User settings" data-icon="settings"></button>
@@ -99,6 +100,7 @@
             <div class="thread-heading"><div id="thread-context" class="thread-context"></div><h1 id="thread-name"></h1></div>
             <div class="thread-tools">
               <button id="search-button" class="tool-button" type="button" aria-label="Search messages" title="Search messages"><span data-icon="search"></span><span class="tool-label">Search</span></button>
+              <button id="mute-button" class="icon-button" type="button" aria-pressed="false" aria-label="Mute notifications" title="Mute notifications"></button>
               <button id="details-button" class="icon-button" type="button" aria-expanded="true" aria-controls="details" aria-label="Conversation details" title="Conversation details" data-icon="panel"></button>
             </div>
           </header>

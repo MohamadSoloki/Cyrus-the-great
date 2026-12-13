@@ -37,6 +37,8 @@ const paths = {
   play: '<path d="M8 5v14l11-7L8 5Z"/>',
   pause: '<path d="M8 5v14M16 5v14"/>',
   update: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
+  bell: '<path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4l2-2Zm4 4h4"/>',
+  bell_off: '<path d="m3 3 18 18M8 5a6 6 0 0 1 10 6v4m-2 2H4l2-2v-6c0-1 .2-2 .6-3M10 21h4"/>',
 };
 
 function icon(name) {
@@ -176,6 +178,7 @@ function showAuth() {
   leaveVoice();
   stopThread();
   home = null;
+  presence = {};
   navRefresh = null;
   selectedSpace = null;
   drafts.clear();
@@ -201,6 +204,7 @@ function showWorkspace() {
 async function launch() {
   try {
     home = await api("/home");
+    applyHome(null, home);
     showWorkspace();
     await restoreOutbox(home.user.id);
     const saved = readLastRoom();
@@ -266,7 +270,7 @@ function directRow(item, active) {
   if (item.unread_count) bottom.append(badge(item.unread_count, item.mentions));
   const text = node("span", "dm-text");
   text.append(top, bottom);
-  el.replaceChildren(avatar(item.name, item.peer_id || item.id, "nav-icon", item.peer_avatar), text);
+  el.replaceChildren(avatarWithStatus(item.name, item.peer_id || item.id, "nav-icon", item.peer_avatar), text);
   if (item.id === active) el.setAttribute("aria-current", "true");
   if (item.unread_count) el.classList.add("has-unread");
   el.setAttribute("aria-label", `${item.name}${item.unread_count ? `, ${item.unread_count} unread` : ""}${item.last ? `. ${previewText(item.last)}` : ""}`);
@@ -290,6 +294,8 @@ function renderSidebar() {
     .sort((a, b) => (b.last?.created || 0) - (a.last?.created || 0) || b.id - a.id);
   const active = current?.room.id;
   $("profile-name").textContent = home.user.name;
+  $("profile-dot").dataset.user = String(home.user.id);
+  paintPresence();
   setAvatar($("profile-avatar"), home.user.name, home.user.id, home.user.avatar);
   const unreadSpaces = new Set(home.rooms.filter(room => room.unread && !room.voice).map(room => room.space_id));
   list("space-list", home.spaces, JSON.stringify([home.spaces, selectedSpace, [...unreadSpaces]]), item => {
@@ -322,7 +328,7 @@ function renderSidebar() {
     list("room-list", textRooms, JSON.stringify([textRooms, active]), roomButton, "No rooms yet.");
     list("voice-list", voiceRooms, JSON.stringify([voiceRooms, active]), roomButton, "");
   }
-  list("direct-list", directs, JSON.stringify([directs, active]), item => directRow(item, active), "No direct messages yet.");
+  list("direct-list", directs, JSON.stringify([directs, active, directs.map(room => presenceOf(room.peer_id).status)]), item => directRow(item, active), "No direct messages yet.");
 }
 
 function setSidebar(open) {
@@ -346,7 +352,9 @@ async function refreshHome() {
     try {
       const next = await api("/home");
       if (home?.user.id !== account) return;
+      const previous = home;
       home = next;
+      applyHome(previous, next);
       if (voiceCall && !home.rooms.some(room => room.id === voiceCall.room.id)) leaveVoice("You no longer have access to that voice room.");
       if (current) {
         const room = home.rooms.find(item => item.id === current.room.id);
@@ -414,6 +422,7 @@ async function openRoom(id) {
   $("thread").hidden = false;
   $("welcome").hidden = true;
   $("thread-name").textContent = room.name;
+  paintMute();
   $("thread-context").textContent = currentSpace()?.name || "Direct message";
   $("thread-icon").replaceChildren(icon(room.voice ? "speaker" : room.space_id ? "hash" : "chat"));
   $("voice-stage").hidden = !room.voice;
@@ -898,7 +907,7 @@ async function renderDetails(thread) {
       const row = node("div", "member-row");
       const meta = node("div", "member-meta");
       meta.append(button(member.user.name, "member-label member-name", () => openProfile(member.user.id)), node("span", "member-role", member.role));
-      row.append(avatar(member.user.name, member.user.id, "mini", member.user.avatar), meta);
+      row.append(avatarWithStatus(member.user.name, member.user.id, "mini", member.user.avatar), meta);
       if (member.user.id !== home.user.id) {
         row.append(button(`Message ${member.user.name}`, "small-icon", () => openDirect(member.user.handle), "chat"));
         if (member.role !== "owner" && (space.role === "owner" || (space.role === "moderator" && member.role === "member"))) {
@@ -1180,8 +1189,11 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("online", () => { if (current) sync(current); wakeOutbox(); });
-setInterval(() => { if (home && !document.hidden) refreshHome().catch(() => {}); }, 8000);
+let hiddenTicks = 0;
+// Hidden windows still poll (every 4th tick) so notifications and presence keep working.
+setInterval(() => { if (home && (!document.hidden || ++hiddenTicks % 4 === 0)) refreshHome().catch(() => {}); }, 8000);
 initExperience();
 initVoice();
 initChat();
+initPresence();
 launch();

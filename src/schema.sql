@@ -112,3 +112,8 @@ CREATE TABLE IF NOT EXISTS reads (
     last_message INTEGER NOT NULL,
     PRIMARY KEY (room_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS presence_prefs (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    status TEXT NOT NULL DEFAULT 'online' CHECK (status IN ('online', 'idle', 'dnd', 'invisible')),
+    note TEXT NOT NULL DEFAULT ''
+);

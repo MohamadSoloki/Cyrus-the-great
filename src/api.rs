@@ -10,7 +10,7 @@ use axum::{
     },
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -28,6 +28,7 @@ pub fn routes() -> Router<App> {
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/home", get(home))
+        .route("/presence", put(set_presence))
         .route("/update", get(update_status))
         .route("/update/install", post(install_update))
         .route("/profile", patch(profile_name))
@@ -277,16 +278,64 @@ async fn logout(State(app): State<App>, auth: Auth) -> Result<Response> {
         .into_response())
 }
 
+/// A user counts as online while their client has polled recently.
+const ONLINE_SECONDS: u64 = 75;
+
 async fn home(State(app): State<App>, auth: Auth) -> Result<Json<Value>> {
-    let (spaces, mut rooms, user) = auth
+    let (spaces, mut rooms, user, prefs) = auth
         .run(&app, |db, user| {
-            Ok((store::spaces(db, user.id)?, store::rooms(db, user.id)?, user))
+            let prefs = store::presence_prefs(db, &store::visible_users(db, user.id)?)?;
+            Ok((store::spaces(db, user.id)?, store::rooms(db, user.id)?, user, prefs))
         })
         .await?;
     for room in rooms.iter_mut().filter(|room| room.voice) {
         room.voice_users = app.voice.members(room.id);
     }
-    Ok(Json(json!({"spaces": spaces, "rooms": rooms, "user": user})))
+    let presence = {
+        let mut seen = app.seen.lock().map_err(|_| Error::internal())?;
+        seen.insert(user.id, std::time::Instant::now());
+        prefs
+            .into_iter()
+            .map(|(id, (status, note))| {
+                let online = seen
+                    .get(&id)
+                    .is_some_and(|at| at.elapsed().as_secs() < ONLINE_SECONDS);
+                // Your own invisible status stays visible to you; everyone else sees offline.
+                let shown = if id == user.id { status.as_str() } else if !online || status == "invisible" { "offline" } else { status.as_str() };
+                let note = if shown == "offline" && id != user.id { "" } else { note.as_str() };
+                (id.to_string(), json!({"status": shown, "note": note}))
+            })
+            .collect::<serde_json::Map<_, _>>()
+    };
+    Ok(Json(json!({"spaces": spaces, "rooms": rooms, "user": user, "presence": presence})))
+}
+
+#[derive(Deserialize)]
+struct PresenceInput {
+    status: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn set_presence(
+    State(app): State<App>,
+    auth: Auth,
+    Json(input): Json<PresenceInput>,
+) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| {
+        store::set_presence(db, user.id, &input.status, &input.note)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Tell every other member of the room's audience to refresh unread counts and previews.
+async fn wake(app: &App, room: i64, except: i64) {
+    if let Ok(users) = app.db(move |db| store::audience(db, room)).await {
+        for id in users.into_iter().filter(|id| *id != except) {
+            app.signal(Signal::User(id));
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -831,6 +880,7 @@ async fn publish_message(
         .map_err(|_| Error::internal())?
         .remove(&(room, result.user.id));
     app.signal(Signal::Room(room));
+    wake(&app, room, result.user.id).await;
     Ok(Json(result))
 }
 
@@ -1111,6 +1161,7 @@ async fn forward(
         })
         .await?;
     app.signal(Signal::Room(room));
+    wake(&app, room, result.user.id).await;
     Ok(Json(result))
 }
 

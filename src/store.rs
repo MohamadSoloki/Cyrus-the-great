@@ -2,6 +2,7 @@ use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 pub const PAGE: i64 = 50;
 const MAX_EVENTS: i64 = 512;
@@ -219,6 +220,61 @@ pub fn room_access(db: &Connection, room: i64, user: i64) -> Result<(Option<i64>
     )
     .optional()?
     .ok_or(Error::not_found("Conversation not found."))
+}
+
+/// Everyone who should hear about a change in `room`: its space members or its direct parties.
+pub fn audience(db: &Connection, room: i64) -> Result<Vec<i64>> {
+    let mut statement = db.prepare(
+        "SELECT m.user_id FROM rooms r JOIN members m ON m.space_id=r.space_id WHERE r.id=?1
+         UNION SELECT first_user FROM direct WHERE room_id=?1
+         UNION SELECT second_user FROM direct WHERE room_id=?1",
+    )?;
+    let rows = statement.query_map([room], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Everyone `user` shares a community or a direct conversation with, plus `user`.
+pub fn visible_users(db: &Connection, user: i64) -> Result<Vec<i64>> {
+    let mut statement = db.prepare(
+        "SELECT ?1 UNION
+         SELECT m.user_id FROM members m WHERE m.space_id IN (SELECT space_id FROM members WHERE user_id=?1)
+         UNION SELECT second_user FROM direct WHERE first_user=?1
+         UNION SELECT first_user FROM direct WHERE second_user=?1",
+    )?;
+    let rows = statement.query_map([user], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub const STATUSES: [&str; 4] = ["online", "idle", "dnd", "invisible"];
+
+/// Chosen status and note per user; users who never chose one are `online` with no note.
+pub fn presence_prefs(db: &Connection, ids: &[i64]) -> Result<HashMap<i64, (String, String)>> {
+    let mut statement = db.prepare("SELECT status,note FROM presence_prefs WHERE user_id=?")?;
+    let mut found = HashMap::new();
+    for id in ids {
+        let pref = statement
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .unwrap_or_else(|| ("online".into(), String::new()));
+        found.insert(*id, pref);
+    }
+    Ok(found)
+}
+
+pub fn set_presence(db: &Connection, user: i64, status: &str, note: &str) -> Result<()> {
+    if !STATUSES.contains(&status) {
+        return Err(Error::bad("Choose online, idle, do not disturb, or invisible."));
+    }
+    let note = note.trim();
+    if note.chars().count() > 80 || note.contains('\0') {
+        return Err(Error::bad("Keep the status note under 80 characters."));
+    }
+    db.execute(
+        "INSERT INTO presence_prefs(user_id,status,note) VALUES(?,?,?)
+         ON CONFLICT(user_id) DO UPDATE SET status=excluded.status,note=excluded.note",
+        params![user, status, note],
+    )?;
+    Ok(())
 }
 
 pub fn spaces(db: &Connection, user: i64) -> Result<Vec<Space>> {
@@ -811,6 +867,26 @@ mod tests {
             file: None,
             forwarded: None,
         }
+    }
+
+    #[test]
+    fn presence_and_audience() {
+        let db = fresh();
+        let mut seen = visible_users(&db, 1).unwrap();
+        seen.sort();
+        assert_eq!(seen, vec![1, 2, 3]);
+        assert_eq!(visible_users(&db, 3).unwrap(), vec![1, 3]);
+        let mut room = audience(&db, 1).unwrap();
+        room.sort();
+        assert_eq!(room, vec![1, 2]);
+        let mut direct = audience(&db, 3).unwrap();
+        direct.sort();
+        assert_eq!(direct, vec![1, 3]);
+        assert_eq!(presence_prefs(&db, &[2]).unwrap()[&2], ("online".into(), String::new()));
+        set_presence(&db, 2, "dnd", " busy ").unwrap();
+        assert_eq!(presence_prefs(&db, &[2]).unwrap()[&2], ("dnd".into(), "busy".into()));
+        assert!(set_presence(&db, 2, "away", "").is_err());
+        assert!(set_presence(&db, 2, "idle", &"x".repeat(81)).is_err());
     }
 
     #[test]
