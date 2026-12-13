@@ -92,6 +92,7 @@ mod tests {
         assert_eq!(names[0], "cyrus-19700103.sqlite3");
         let copy = Connection::open(dir.join(&names[6])).unwrap();
         assert_eq!(copy.query_row("SELECT x FROM t", [], |r| r.get::<_, i64>(0)).unwrap(), 42);
+        drop(copy); // Windows cannot delete a file that is still open.
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
