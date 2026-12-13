@@ -29,6 +29,8 @@ pub fn routes() -> Router<App> {
         .route("/logout", post(logout))
         .route("/home", get(home))
         .route("/presence", put(set_presence))
+        .route("/keys", put(put_key))
+        .route("/keys/{user}", get(get_key))
         .route("/update", get(update_status))
         .route("/update/install", post(install_update))
         .route("/profile", patch(profile_name))
@@ -110,6 +112,14 @@ impl Auth {
         app.db(move |db| query(db, store::session(db, &token, now())?))
             .await
     }
+}
+
+/// Encrypted direct messages are base64 ciphertext, so they may be longer than the plain text limit.
+fn message_text(value: String) -> Result<String> {
+    if value.starts_with("e2e1:") {
+        return text(value, 24_000, "That encrypted message is too long.");
+    }
+    text(value, 4_000, "Write a message up to 4,000 characters.")
 }
 
 fn text(value: String, max: usize, message: &'static str) -> Result<String> {
@@ -874,11 +884,7 @@ async fn publish_message(
     let content = if file.is_some() && input.content.trim().is_empty() {
         String::new()
     } else {
-        text(
-            input.content,
-            4_000,
-            "Write a message up to 4,000 characters.",
-        )?
+        message_text(input.content)?
     };
     let nonce = Uuid::parse_str(&input.nonce)
         .map_err(|_| Error::bad("A valid send ID is required."))?
@@ -1092,11 +1098,7 @@ async fn edit(
     Path((room, id)): Path<(i64, i64)>,
     Json(input): Json<Edit>,
 ) -> Result<StatusCode> {
-    let content = text(
-        input.content,
-        4_000,
-        "Write a message up to 4,000 characters.",
-    )?;
+    let content = message_text(input.content)?;
     mutate(app, auth, room, id, store::Change::Edit(content)).await
 }
 
@@ -1415,4 +1417,21 @@ async fn unban(
 ) -> Result<StatusCode> {
     auth.run(&app, move |db, user| store::unban(db, space, user.id, target)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct KeyInput {
+    public_key: String,
+    #[serde(default)]
+    replace: bool,
+}
+
+async fn put_key(State(app): State<App>, auth: Auth, Json(input): Json<KeyInput>) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| store::set_key(db, user.id, &input.public_key, input.replace)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_key(State(app): State<App>, auth: Auth, Path(target): Path<i64>) -> Result<Json<Value>> {
+    let key = auth.run(&app, move |db, user| store::get_key(db, user.id, target)).await?;
+    Ok(Json(json!({"public_key": key})))
 }

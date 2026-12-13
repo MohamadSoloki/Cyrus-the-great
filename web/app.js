@@ -127,6 +127,7 @@ async function api(path, method = "GET", data, signal) {
   if (!response.ok) {
     throw new RequestError(response.status, value?.error || "Cyrus could not complete that request.");
   }
+  if (value && typeof value === "object") await e2eIngest(path, value);
   return value;
 }
 
@@ -451,6 +452,7 @@ async function openRoom(id) {
   setSidebar(false);
   renderSidebar();
   paintVoice();
+  paintE2e();
   status("Connecting");
   connect(thread);
   await sync(thread);
@@ -634,7 +636,7 @@ function messageRow(thread, item, grouped) {
   actions.append(
     button("Reply to message", "small-icon", () => setContext("reply", item), "reply"),
     reactButton,
-    button("Forward message", "small-icon", () => forwardMessage(thread, item), "forward"),
+    ...(e2eEncrypted(thread.room) || item.undecryptable ? [] : [button("Forward message", "small-icon", () => forwardMessage(thread, item), "forward")]),
   );
   if (!thread.room.space_id || canManage(currentSpace())) {
     actions.append(button(item.pinned ? "Unpin message" : "Pin message", "small-icon", () => pinMessage(thread, item), "pin"));
@@ -789,11 +791,20 @@ async function sendMessage(event) {
   $("composer-error").textContent = "";
   const path = `/rooms/${thread.room.id}/messages`;
   try {
+    const mode = await e2eMode(thread.room);
+    if (mode === "locked" || mode === "changed" || mode === "failed") {
+      throw new Error({
+        locked: "This device does not have your encryption key. Open Settings, then Encryption.",
+        changed: `${thread.room.name}'s encryption key changed. Select the lock to review it.`,
+        failed: "Cyrus could not check the encryption keys. Try again in a moment (encryption).",
+      }[mode]);
+    }
+    const sealed = mode === "on" && content ? await e2eEncrypt(thread.room, content) : content;
     if (context?.type === "edit") {
-      await api(`${path}/${context.item.id}`, "PATCH", { content });
+      await api(`${path}/${context.item.id}`, "PATCH", { content: sealed });
     } else {
       const replyTo = context?.item.id ?? null;
-      await enqueueMessage(thread.room.id, home.user.id, content, replyTo, file);
+      await enqueueMessage(thread.room.id, home.user.id, sealed, replyTo, file);
       if (drafts.get(thread.room.id) === draft) drafts.delete(thread.room.id);
       wakeOutbox();
     }
@@ -804,7 +815,7 @@ async function sendMessage(event) {
     if (context?.type === "edit") await sync(thread);
     else { renderTimeline(thread); scrollBottom(); }
   } catch (error) {
-    if (current === thread) $("composer-error").textContent = context?.type === "edit"
+    if (current === thread) $("composer-error").textContent = context?.type === "edit" || error.message.includes("encryption")
       ? error.message : "Cyrus could not save this message on this device. Try sending again.";
   } finally {
     thread.sendPending = false;
@@ -1108,7 +1119,11 @@ function showSearch() {
     if (!query.value.trim()) return;
     submit.disabled = true;
     try {
-      const matches = await api(`/rooms/${thread.room.id}/search?q=${encodeURIComponent(query.value.trim())}`);
+      const found = await api(`/rooms/${thread.room.id}/search?q=${encodeURIComponent(query.value.trim())}`);
+      // Encrypted messages are searched here, in the messages already loaded, because the server cannot read them.
+      const needle = query.value.trim().toLowerCase();
+      const local = directPeer(thread.room) ? [...thread.items.values()].filter(item => item.content?.toLowerCase().includes(needle) && !found.some(match => match.id === item.id)) : [];
+      const matches = [...found, ...local].sort((a, b) => b.id - a.id);
       results.replaceChildren();
       if (!matches.length) results.append(node("p", "dialog-description", "No matching messages."));
       for (const match of matches) {

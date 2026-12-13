@@ -60,7 +60,8 @@ function openReactionPicker(thread, item, anchor) {
 /* Forwarding */
 
 function forwardMessage(thread, item) {
-  const rows = home.rooms.filter(room => !room.voice).map(room => {
+  // Encrypted conversations never take part in forwarding: the server would copy ciphertext or expose plain text.
+  const rows = home.rooms.filter(room => !room.voice && !e2eEncrypted(room)).map(room => {
     const where = home.spaces.find(space => space.id === room.space_id)?.name || "Direct message";
     const row = button(room.name, "forward-row", async () => {
       try {

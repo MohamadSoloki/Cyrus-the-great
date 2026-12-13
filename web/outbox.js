@@ -105,6 +105,7 @@ async function flushOutbox() {
         })
       : await sendQueuedText(path, data);
     accepted = true;
+    await e2eIngest(path, message);
     outgoing.delete(entry.nonce);
     if (home?.user.id === sender && current?.room.id === entry.room) {
       if (message.content !== null) current.items.set(message.id, message);
@@ -160,7 +161,7 @@ function pendingRow(entry) {
   body.append(byline);
   if (entry.content) {
     const copy = node("div", "message-copy");
-    copy.append(formatText(entry.content));
+    copy.append(formatText(e2eShow(entry.content)));
     body.append(copy);
   }
   if (entry.file) body.append(node("div", "attachment-name", entry.file.name));

@@ -356,6 +356,44 @@ pub fn set_presence(db: &Connection, user: i64, status: &str, note: &str) -> Res
     Ok(())
 }
 
+/// A direct-message encryption key is an uncompressed P-256 point, base64 encoded.
+fn valid_public_key(key: &str) -> bool {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    STANDARD.decode(key).is_ok_and(|bytes| bytes.len() == 65 && bytes[0] == 4)
+}
+
+/// Store `user`'s public key. A different key needs `replace`, which makes older encrypted messages unreadable.
+pub fn set_key(db: &Connection, user: i64, key: &str, replace: bool) -> Result<()> {
+    if !valid_public_key(key) {
+        return Err(Error::bad("That is not a valid encryption key."));
+    }
+    let existing: Option<String> = db
+        .query_row("SELECT public_key FROM user_keys WHERE user_id=?", [user], |r| r.get(0))
+        .optional()?;
+    match existing {
+        Some(old) if old == key => Ok(()),
+        Some(_) if !replace => Err(Error::conflict("An encryption key already exists for this account.")),
+        _ => {
+            db.execute(
+                "INSERT INTO user_keys(user_id,public_key) VALUES (?,?)
+                 ON CONFLICT(user_id) DO UPDATE SET public_key=excluded.public_key",
+                params![user, key],
+            )?;
+            Ok(())
+        }
+    }
+}
+
+/// The key of `target`, visible only to people who share a community or conversation with them.
+pub fn get_key(db: &Connection, viewer: i64, target: i64) -> Result<String> {
+    if !visible_users(db, viewer)?.contains(&target) {
+        return Err(Error::not_found("No encryption key."));
+    }
+    db.query_row("SELECT public_key FROM user_keys WHERE user_id=?", [target], |r| r.get(0))
+        .optional()?
+        .ok_or(Error::not_found("No encryption key."))
+}
+
 pub fn spaces(db: &Connection, user: i64) -> Result<Vec<Space>> {
     let mut statement = db.prepare(
         "SELECT s.id,s.name,m.role FROM spaces s JOIN members m ON m.space_id=s.id
@@ -1051,6 +1089,25 @@ mod tests {
         assert_eq!(presence_prefs(&db, &[2]).unwrap()[&2], ("dnd".into(), "busy".into()));
         assert!(set_presence(&db, 2, "away", "").is_err());
         assert!(set_presence(&db, 2, "idle", &"x".repeat(81)).is_err());
+    }
+
+    #[test]
+    fn encryption_keys_are_validated_and_scoped() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let db = fresh();
+        let key = |fill: u8| STANDARD.encode([&[4u8][..], &[fill; 64][..]].concat());
+        assert!(set_key(&db, 1, "nope", false).is_err());
+        assert!(set_key(&db, 1, &STANDARD.encode([5u8; 65]), false).is_err());
+        set_key(&db, 1, &key(1), false).unwrap();
+        set_key(&db, 1, &key(1), false).unwrap();
+        assert!(set_key(&db, 1, &key(2), false).is_err(), "changing needs replace");
+        assert_eq!(get_key(&db, 3, 1).unwrap(), key(1), "direct partner sees it");
+        assert_eq!(get_key(&db, 2, 1).unwrap(), key(1), "community member sees it");
+        set_key(&db, 1, &key(2), true).unwrap();
+        assert_eq!(get_key(&db, 1, 1).unwrap(), key(2));
+        db.execute("INSERT INTO users VALUES (9,'nine','Nine','')", []).unwrap();
+        assert!(get_key(&db, 9, 1).is_err(), "strangers cannot look keys up");
+        assert!(get_key(&db, 1, 3).is_err(), "no key set");
     }
 
     #[test]

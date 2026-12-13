@@ -134,3 +134,7 @@ CREATE TABLE IF NOT EXISTS timeouts (
     until INTEGER NOT NULL,
     PRIMARY KEY (space_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS user_keys (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    public_key TEXT NOT NULL
+);

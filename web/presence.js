@@ -68,6 +68,8 @@ function notificationBody(room) {
 function applyHome(previous, next) {
   presence = next.presence || {};
   paintPresence();
+  if (!previous) e2eInit().then(() => refreshHome()).catch(() => {});
+  else paintE2e();
   const muted = mutedRooms();
   const total = next.rooms.reduce((sum, room) => sum + (room.voice || muted.has(room.id) ? 0 : room.unread_count), 0);
   document.title = total ? `(${total > 99 ? "99+" : total}) Cyrus` : "Cyrus";
@@ -156,5 +158,6 @@ function statusPanel() {
 }
 
 function initPresence() {
+  $("lock-button").addEventListener("click", showE2e);
   $("mute-button").addEventListener("click", () => current && toggleMute(current.room.id));
 }

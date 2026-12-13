@@ -237,6 +237,15 @@ fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/e2e.js",
+            get(|| async {
+                asset(
+                    include_str!("../web/e2e.js"),
+                    "text/javascript; charset=utf-8",
+                )
+            }),
+        )
+        .route(
             "/presence.js",
             get(|| async {
                 asset(

@@ -671,3 +671,5 @@ dialog::backdrop { background: var(--overlay); }
 .presence-dot[data-user=""] { display: none; }
 .status-note { display: block; margin: 12px 0 4px; font-size: 13px; font-weight: 650; }
 #mute-button[aria-pressed="true"] { color: var(--muted); }
+.safety-number { font: 600 17px/1.5 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .04em; word-break: break-word; }
+#lock-button { font-size: 15px; }
