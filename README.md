@@ -117,6 +117,10 @@ Remove-Item Env:CYRUS_ANDROID_KEYSTORE_PASSWORD
 
 The script signs and verifies `dist/Cyrus-X.Y.Z-android.apk` using the version in `Cargo.toml`. Attach the signed APK to the matching GitHub release when publishing an Android build.
 
+### Attach the APK automatically
+
+The **Package Android release** workflow builds, signs and attaches `Cyrus-X.Y.Z-android.apk` whenever a stable release is published. Add two repository secrets under Settings, Secrets and variables, Actions: `ANDROID_KEYSTORE_PASSWORD`, and `ANDROID_KEYSTORE_BASE64` (your keystore file as base64, for example `base64 -w0 cyrus.p12`, or `[Convert]::ToBase64String([IO.File]::ReadAllBytes('cyrus.p12'))` in PowerShell). The key alias must be `cyrus`. Use the same keystore as earlier APKs so phones can update. Without the secrets the workflow only prints a warning. **Android build check** compiles the app on every change under `android/` with a throwaway key.
+
 ### Publish a version that Cyrus can install
 
 1. Change the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check`, and push the source to `main`.
@@ -124,7 +128,7 @@ The script signs and verifies `dist/Cyrus-X.Y.Z-android.apk` using the version i
 3. Actions tests that commit, packages the Windows executable, and publishes it as the latest stable release with `Cyrus-X.Y.Z-windows-x64.zip` attached. The tag must match the version in `Cargo.toml`.
 4. Open an older updater-enabled Windows build and use **Cyrus updates** at the bottom of the community rail. The updater uses GitHub's SHA-256 digest for the attached asset.
 
-Publishing a stable release directly from [GitHub Releases](https://github.com/MohamadSoloki/Cyrus-the-great/releases) also runs Windows packaging when the ZIP is missing.
+Publishing a stable release directly from [GitHub Releases](https://github.com/MohamadSoloki/Cyrus-the-great/releases) with a tag that matches `Cargo.toml` also runs the Windows, Linux and Android packaging workflows and attaches their files.
 
 ### Share an instance
 

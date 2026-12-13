@@ -1,0 +1,33 @@
+name: Android build check
+
+on:
+  pull_request:
+    paths: ['android/**', 'scripts/package-android.ps1', '.github/workflows/android-*.yml']
+  push:
+    branches: [main, discord-style-redesign]
+    paths: ['android/**', 'scripts/package-android.ps1', '.github/workflows/android-*.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install the Android build tools
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.1" > /dev/null
+
+      - name: Build an APK signed with a throwaway key
+        shell: pwsh
+        env:
+          CYRUS_ANDROID_KEYSTORE_PASSWORD: throwaway-check-key
+        run: |
+          keytool -genkeypair -keystore "$env:RUNNER_TEMP/check.p12" -storepass $env:CYRUS_ANDROID_KEYSTORE_PASSWORD -alias cyrus -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Cyrus check"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not make the check key.' }
+          ./scripts/package-android.ps1 -Keystore "$env:RUNNER_TEMP/check.p12"
