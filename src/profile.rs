@@ -10,7 +10,6 @@ pub struct Style {
     about: String,
     pronouns: String,
     status: String,
-    enhanced: bool,
     palette: Palette,
     frame: Frame,
     effect: Effect,
@@ -202,22 +201,14 @@ pub fn view(db: &Connection, viewer: i64, target: i64) -> Result<View> {
         )
         .optional()?
         .ok_or(Error::not_found("This profile is unavailable."))?;
-    let mut style = style(db, target)?;
-    let banner = if style.enhanced || viewer == target {
-        db.query_row(
+    let style = style(db, target)?;
+    let banner = db
+        .query_row(
             "SELECT revision FROM profile_media WHERE user_id=? AND kind='banner'",
             [target],
             |row| row.get(0),
         )
-        .optional()?
-    } else {
-        None
-    };
-    if !style.enhanced && viewer != target {
-        style.palette = Palette::default();
-        style.frame = Frame::default();
-        style.effect = Effect::default();
-    }
+        .optional()?;
     Ok(View {
         user,
         style,
@@ -227,9 +218,6 @@ pub fn view(db: &Connection, viewer: i64, target: i64) -> Result<View> {
 
 pub fn media(db: &Connection, viewer: i64, target: i64, kind: &str) -> Result<Vec<u8>> {
     authorize(db, viewer, target)?;
-    if kind == "banner" && viewer != target && !style(db, target)?.enhanced {
-        return Err(Error::not_found("Profile image not found."));
-    }
     db.query_row(
         "SELECT png FROM profile_media WHERE user_id=? AND kind=?",
         params![target, kind],
@@ -292,7 +280,6 @@ mod tests {
         assert!(view(&db, 2, 1).unwrap().style.about.is_empty());
         assert!(view(&db, 3, 1).is_err());
         let style = Style {
-            enhanced: true,
             about: "Working on Cyrus".into(),
             ..Style::default()
         };
@@ -308,7 +295,6 @@ mod tests {
         .unwrap();
         let profile = view(&db, 2, 1).unwrap();
         assert_eq!(profile.user.name, "New name");
-        assert!(profile.style.enhanced);
         assert_eq!(profile.style.about, "Working on Cyrus");
         db.execute("DELETE FROM members WHERE user_id=2", [])
             .unwrap();

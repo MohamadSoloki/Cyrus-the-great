@@ -50,7 +50,7 @@ The APK is a client for a [shared Cyrus instance](#share-an-instance). The phone
 - Desktop notifications for new messages and mentions, switched on per device in **Status & alerts** (not available in the Android app yet). Mute one room with the bell in its header; do not disturb silences everything. The window title shows the unread count.
 - Catch up after a connection drops. The client resumes from a room revision or loads a snapshot when the revision has expired.
 - Review community access from the room details and export a community's roster, room structure, and visible message history as JSON.
-- Open profiles from chat and members. Customize a standard profile with an avatar and bio, or use Enhanced for a banner, palette, frame, and profile effect.
+- Open profiles from chat and members. Every profile can have an avatar, banner, bio, palette and effect. Hover the avatar or banner in the profile editor and click the camera to change the picture.
 - Change your theme, chat density, and text size in User settings. Use Ctrl+K or Cmd+K to find a room or direct message.
 - Format chat with the composer toolbar or type Markdown directly. Cyrus supports emphasis, inline and fenced code, quotes, lists, and spoilers.
 

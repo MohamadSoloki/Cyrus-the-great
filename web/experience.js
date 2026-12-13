@@ -253,26 +253,24 @@ function profileImage(id, kind, revision) {
   return `/api/profiles/${Number(id)}/${kind}?v=${encodeURIComponent(revision)}`;
 }
 
-function renderProfileCard(profile, previews = {}) {
+// `edit` (only in the profile editor) adds hover buttons on the banner and avatar to change or remove the picture.
+function renderProfileCard(profile, previews = {}, edit = null) {
   const { user, style, banner } = profile;
-  const special = style.enhanced;
-  const card = node("section", `identity-card${special ? " identity-enhanced" : ""}`);
-  card.dataset.palette = special ? style.palette : "spruce";
-  card.dataset.effect = special ? style.effect : "none";
+  const card = node("section", "identity-card identity-enhanced");
+  card.dataset.palette = style.palette;
+  card.dataset.effect = style.effect;
   const header = node("div", "identity-banner");
   const source = previews.banner || (banner && profileImage(user.id, "banner", banner));
-  if (special && source) {
+  if (source) {
     const image = node("img");
     image.alt = "";
     image.src = source;
     header.append(image);
   }
   const portrait = avatar(user.name || user.handle, user.id, "identity-avatar", user.avatar, previews.avatar);
-  portrait.dataset.frame = special ? style.frame : "none";
   const body = node("div", "identity-body");
   const identity = node("div", "identity-name");
   identity.append(node("h3", "", user.name || user.handle));
-  if (special) identity.append(node("span", "identity-edition", "Enhanced"));
   body.append(identity, node("p", "identity-handle", `@${user.handle}`));
   if (style.pronouns) body.append(node("p", "identity-pronouns", style.pronouns));
   if (style.status) body.append(node("p", "identity-status", style.status));
@@ -284,7 +282,18 @@ function renderProfileCard(profile, previews = {}) {
     body.append(bio);
   }
   card.append(header, portrait, body);
+  if (edit) {
+    header.append(imageEditor("banner", "Banner", edit, edit.hasBanner));
+    card.insertBefore(imageEditor("avatar", "Avatar", edit, edit.hasAvatar), body);
+  }
   return card;
+}
+
+function imageEditor(kind, name, edit, hasImage) {
+  const overlay = node("div", `image-edit image-edit-${kind}`);
+  overlay.append(button(`Change ${name.toLowerCase()} picture`, "image-edit-choose", () => edit.choose(kind), "photo"));
+  if (hasImage) overlay.append(button(`Remove ${name.toLowerCase()} picture`, "image-edit-clear", () => edit.clear(kind), "trash"));
+  return overlay;
 }
 
 async function openProfile(id) {
@@ -396,53 +405,44 @@ function profileEditor(initial) {
     if (next?.url) profilePreviews.add(next.url);
   }
 
-  function upload(kind, title) {
-    const tile = node("div", "image-setting");
-    const label = node("label", "", title);
-    const input = node("input");
-    input.type = "file";
-    input.accept = "image/png,image/jpeg,image/webp";
-    label.append(input);
-    const remove = button("Remove", "text-button", () => {
-      tickets[kind]++;
-      stage(kind, { encoded: "", url: null });
-      input.value = "";
-      update();
-    });
-    input.addEventListener("change", async () => {
-      const file = input.files[0];
-      if (!file) return;
-      const ticket = ++tickets[kind];
-      pending++;
-      toggleSave();
-      error.textContent = "";
-      try {
-        const result = await cropProfileImage(file, kind);
-        if (tickets[kind] === ticket && form.isConnected) { stage(kind, result); update(); }
-        else URL.revokeObjectURL(result.url);
-      } catch (failure) { if (tickets[kind] === ticket) error.textContent = failure.message; }
-      finally { pending--; toggleSave(); }
-    });
-    tile.append(label, remove);
-    return tile;
-  }
+  const picker = node("input");
+  picker.type = "file";
+  picker.accept = "image/png,image/jpeg,image/webp";
+  picker.hidden = true;
+  let picking = null;
+  picker.addEventListener("change", async () => {
+    const file = picker.files[0];
+    const kind = picking;
+    picker.value = "";
+    if (!file || !kind) return;
+    const ticket = ++tickets[kind];
+    pending++;
+    toggleSave();
+    error.textContent = "";
+    try {
+      const result = await cropProfileImage(file, kind);
+      if (tickets[kind] === ticket && form.isConnected) { stage(kind, result); update(); }
+      else URL.revokeObjectURL(result.url);
+    } catch (failure) { if (tickets[kind] === ticket) error.textContent = failure.message; }
+    finally { pending--; toggleSave(); }
+  });
+  const edit = {
+    choose: kind => { picking = kind; picker.click(); },
+    clear: kind => { tickets[kind]++; stage(kind, { encoded: "", url: null }); update(); },
+  };
 
   fields.append(
-    profileChoice("Profile style", "variant", initial.style.enhanced ? "enhanced" : "standard", [["standard", "Standard"], ["enhanced", "Enhanced"]]),
     profileField("Display name", "name", initial.user.name, 50),
     profileField("Pronouns", "pronouns", initial.style.pronouns, 45),
     profileField("Custom status", "status", initial.style.status, 80),
     profileField("About me", "about", initial.style.about, 300, "textarea"),
-    upload("avatar", "Avatar image"),
   );
   enhancedFields.append(
     profileChoice("Profile palette", "palette", initial.style.palette, [["spruce", "Spruce"], ["ember", "Ember"], ["tide", "Tide"], ["dusk", "Dusk"]]),
-    profileChoice("Avatar frame", "frame", initial.style.frame, [["none", "None"], ["ring", "Halo"], ["offset", "Offset"]]),
     profileChoice("Profile effect", "effect", initial.style.effect, [["none", "None"], ["gleam", "Gleam"], ["drift", "Drift"]]),
-    upload("banner", "Banner image"),
   );
   fields.append(enhancedFields);
-  layout.append(fields, preview);
+  layout.append(fields, preview, picker);
   const actions = node("div", "profile-save");
   actions.append(error, save);
   form.append(layout, actions);
@@ -452,19 +452,21 @@ function profileEditor(initial) {
     const state = form.elements;
     return {
       name: state.name.value.trim(),
-      style: { enhanced: state.variant.value === "enhanced", pronouns: state.pronouns.value.trim(),
-        status: state.status.value.trim(), about: state.about.value.trim(), palette: state.palette.value,
-        frame: state.frame.value, effect: state.effect.value },
+      style: { pronouns: state.pronouns.value.trim(), status: state.status.value.trim(),
+        about: state.about.value.trim(), palette: state.palette.value, frame: "none", effect: state.effect.value },
     };
   }
 
   function update() {
     const state = values();
-    enhancedFields.hidden = !state.style.enhanced;
     previewCard.replaceChildren(renderProfileCard({
       user: { ...base.user, name: state.name, avatar: staged.avatar ? null : base.user.avatar },
       style: state.style, banner: staged.banner ? null : base.banner,
-    }, { avatar: staged.avatar?.url, banner: staged.banner?.url }));
+    }, { avatar: staged.avatar?.url, banner: staged.banner?.url }, {
+      ...edit,
+      hasAvatar: staged.avatar ? Boolean(staged.avatar.url) : Boolean(base.user.avatar),
+      hasBanner: staged.banner ? Boolean(staged.banner.url) : Boolean(base.banner),
+    }));
   }
   form.addEventListener("input", update);
   form.addEventListener("submit", async event => {
@@ -486,7 +488,6 @@ function profileEditor(initial) {
       base = updated;
       stage("avatar", null);
       stage("banner", null);
-      form.querySelectorAll('input[type="file"]').forEach(input => { input.value = ""; });
       if (form.isConnected) { update(); toast("Profile saved."); }
     } catch (failure) { error.textContent = failure.message; }
     finally { submitting = false; toggleSave(); }
