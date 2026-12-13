@@ -1,0 +1,34 @@
+name: Package Linux release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.event.release.prerelease == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+
+      - name: Build and attach the package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' Cargo.toml | head -n 1)
+          [ "$TAG" = "v$version" ] || [ "$TAG" = "$version" ] || { echo "Tag $TAG does not match Cargo.toml version $version." >&2; exit 1; }
+          rustup update stable --no-self-update
+          cargo test --locked
+          file=$(scripts/package-linux.sh | tail -n 1)
+          gh release upload "$TAG" "$file" --clobber

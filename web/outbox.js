@@ -45,9 +45,9 @@ async function restoreOutbox(sender) {
   }
 }
 
-async function enqueueMessage(room, sender, content, replyTo, file) {
+async function enqueueMessage(room, sender, content, replyTo, file, voiceSeconds) {
   const entry = {
-    room, sender, content, replyTo, file,
+    room, sender, content, replyTo, file, voiceSeconds,
     nonce: crypto.randomUUID().replaceAll("-", ""),
     created: Date.now(),
   };
@@ -96,7 +96,7 @@ async function flushOutbox() {
   let accepted = false;
   try {
     const path = `/rooms/${entry.room}/messages`;
-    const data = { content: entry.content, nonce: entry.nonce, reply_to: entry.replyTo, sender };
+    const data = { content: entry.content, nonce: entry.nonce, reply_to: entry.replyTo, sender, voice_seconds: entry.voiceSeconds };
     const message = entry.file
       ? await uploadMessage(path, data, entry.file, progress => {
           entry.progress = progress;
@@ -105,9 +105,13 @@ async function flushOutbox() {
         })
       : await sendQueuedText(path, data);
     accepted = true;
+    await e2eIngest(path, message);
     outgoing.delete(entry.nonce);
     if (home?.user.id === sender && current?.room.id === entry.room) {
-      if (message.content !== null) current.items.set(message.id, message);
+      if (message.content !== null) {
+        countReply(current, message);
+        current.items.set(message.id, message);
+      }
       sync(current);
     }
     await outboxOperation("readwrite", store => store.delete(entry.nonce));
@@ -160,7 +164,7 @@ function pendingRow(entry) {
   body.append(byline);
   if (entry.content) {
     const copy = node("div", "message-copy");
-    copy.append(formatText(entry.content));
+    copy.append(formatText(e2eShow(entry.content)));
     body.append(copy);
   }
   if (entry.file) body.append(node("div", "attachment-name", entry.file.name));

@@ -1,0 +1,33 @@
+name: Linux build check
+
+on:
+  pull_request:
+  push:
+    branches: [main, discord-style-redesign]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Test, build, and package
+        run: |
+          rustup update stable --no-self-update
+          cargo test --locked
+          cargo build --release --locked
+          scripts/package-linux.sh --skip-build
+
+      - name: Keep the package for download
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: cyrus-linux
+          path: dist/*.tar.gz
+          if-no-files-found: error

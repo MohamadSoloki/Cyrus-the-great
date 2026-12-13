@@ -11,11 +11,14 @@ use axum::{
     http::{HeaderMap, header},
     response::Response,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha1::Sha1;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{Notify, broadcast, mpsc};
 use uuid::Uuid;
@@ -24,6 +27,7 @@ const CAPACITY: usize = 4;
 const MAX_SDP: usize = 48_000;
 const MAX_WS: usize = 64 * 1024;
 const MSG_LIMIT: u32 = 240;
+const TURN_TTL: u64 = 24 * 60 * 60;
 
 #[derive(Clone, Deserialize, Serialize)]
 struct IceServer {
@@ -37,6 +41,25 @@ struct IceServer {
 pub struct Hub {
     room_peers: Mutex<HashMap<i64, HashMap<String, Entry>>>,
     ice_servers: Vec<IceServer>,
+    turn: Option<Turn>,
+}
+
+/// A coturn relay that uses `use-auth-secret`: every call gets short-lived credentials.
+struct Turn {
+    urls: Vec<String>,
+    secret: String,
+}
+
+fn turn_credential(secret: &str, username: &str) -> String {
+    let mut mac = Hmac::<Sha1>::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key length");
+    mac.update(username.as_bytes());
+    STANDARD.encode(mac.finalize().into_bytes())
+}
+
+fn valid_ice_url(url: &str, schemes: &[&str]) -> bool {
+    url.len() <= 400
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+        && matches!(url.split_once(':'), Some((scheme, host)) if schemes.contains(&scheme) && !host.is_empty())
 }
 
 struct Entry {
@@ -68,6 +91,7 @@ enum Rtc {
     Answer { sdp: String },
     Ice { candidate: Candidate },
     Restart,
+    Quality { level: String },
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -98,6 +122,7 @@ impl Rtc {
                         .is_none_or(|value| value.len() < 256)
             }
             Self::Restart => true,
+            Self::Quality { level } => matches!(level.as_str(), "auto" | "hd" | "full" | "quad" | "ultra"),
         }
     }
 }
@@ -146,24 +171,58 @@ impl Hub {
         let servers = match std::env::var("CYRUS_ICE_SERVERS") {
             Ok(value) => serde_json::from_str::<Vec<IceServer>>(&value)?,
             Err(std::env::VarError::NotPresent) => vec![IceServer {
-                urls: vec!["stun:stun.l.google.com:19302".into()],
+                urls: vec![
+                    "stun:stun.l.google.com:19302".into(),
+                    "stun:stun.cloudflare.com:3478".into(),
+                ],
                 username: None,
                 credential: None,
             }],
             Err(error) => return Err(error.into()),
         };
-        if servers.len() > 5 || servers.iter().any(|server| {
-            server.urls.is_empty() || server.urls.len() > 6 || server.urls.iter().any(|url| {
-                url.len() > 400 || url.chars().any(|c| c.is_whitespace() || c.is_control())
-                    || !matches!(url.split_once(':'), Some(("stun" | "stuns" | "turn" | "turns", host)) if !host.is_empty())
+        if servers.len() > 5
+            || servers.iter().any(|server| {
+                server.urls.is_empty()
+                    || server.urls.len() > 6
+                    || !server.urls.iter().all(|url| valid_ice_url(url, &["stun", "stuns", "turn", "turns"]))
             })
-        }) {
+        {
             return Err("CYRUS_ICE_SERVERS must contain valid STUN or TURN server entries.".into());
         }
+        let turn = match (std::env::var("CYRUS_TURN_URLS"), std::env::var("CYRUS_TURN_SECRET")) {
+            (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => None,
+            (Ok(urls), Ok(secret)) => {
+                let urls: Vec<String> = urls.split(',').map(|url| url.trim().to_owned()).filter(|url| !url.is_empty()).collect();
+                if secret.len() < 16
+                    || urls.is_empty()
+                    || urls.len() > 6
+                    || !urls.iter().all(|url| valid_ice_url(url, &["turn", "turns"]))
+                {
+                    return Err("CYRUS_TURN_URLS needs up to 6 comma-separated turn: or turns: addresses, and CYRUS_TURN_SECRET needs at least 16 characters.".into());
+                }
+                Some(Turn { urls, secret })
+            }
+            _ => return Err("Set CYRUS_TURN_URLS and CYRUS_TURN_SECRET together.".into()),
+        };
         Ok(Self {
             room_peers: Mutex::default(),
             ice_servers: servers,
+            turn,
         })
+    }
+
+    fn ice_for(&self, user: i64) -> Vec<IceServer> {
+        let mut servers = self.ice_servers.clone();
+        if let Some(turn) = &self.turn {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+            let username = format!("{}:{user}", now + TURN_TTL);
+            servers.push(IceServer {
+                urls: turn.urls.clone(),
+                credential: Some(turn_credential(&turn.secret, &username)),
+                username: Some(username),
+            });
+        }
+        servers
     }
 
     fn add(&self, room: i64, peer: Peer, out: mpsc::Sender<Outgoing>, slow: Arc<Notify>) -> bool {
@@ -177,7 +236,7 @@ impl Hub {
             .try_send(Outgoing::Ready {
                 id: peer.id.clone(),
                 peers: roster,
-                ice_servers: self.ice_servers.clone(),
+                ice_servers: self.ice_for(peer.user.id),
                 capacity: CAPACITY,
             })
             .is_err()
@@ -189,6 +248,18 @@ impl Hub {
         }
         members.insert(peer.id.clone(), Entry { peer, out, slow });
         true
+    }
+
+    pub fn members(&self, room: i64) -> Vec<User> {
+        let rooms = self.room_peers.lock().expect("voice registry lock");
+        let mut users: Vec<User> = Vec::new();
+        for member in rooms.get(&room).into_iter().flat_map(|members| members.values()) {
+            if !users.iter().any(|user| user.id == member.peer.user.id) {
+                users.push(member.peer.user.clone());
+            }
+        }
+        users.sort_by_key(|user| user.id);
+        users
     }
 
     fn remove(&self, room: i64, id: &str) {
@@ -275,7 +346,21 @@ async fn close(socket: &mut WebSocket, code: u16, reason: &'static str) {
     .await;
 }
 
-async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: i64, user: User) {
+/// Tell whoever can see this call that someone joined or left it.
+async fn announce(app: &App, room: i64, space: Option<i64>) {
+    match space {
+        Some(space) => app.signal(Signal::Space(space)),
+        None => {
+            if let Ok(users) = app.db(move |db| store::audience(db, room)).await {
+                for id in users {
+                    app.signal(Signal::User(id));
+                }
+            }
+        }
+    }
+}
+
+async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: Option<i64>, user: User) {
     let mut changes = app.changes.subscribe();
     let user_id = user.id;
     let check = || auth.run(&app, move |db, user| store::voice_access(db, room, user.id));
@@ -299,6 +384,7 @@ async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: 
         close(&mut socket, 4001, "This voice room is full").await;
         return;
     }
+    announce(&app, room, space).await;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(12));
     heartbeat.tick().await;
     let mut window = Instant::now();
@@ -307,9 +393,9 @@ async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: 
         tokio::select! {
             changed = changes.recv() => {
                 let recheck = match changed {
-                    Ok(Signal::Space(id)) => id == space,
+                    Ok(Signal::Space(id)) => Some(id) == space,
                     Ok(Signal::User(id)) => id == user_id,
-                    Ok(Signal::Room(_)) => false,
+                    Ok(Signal::Room(_) | Signal::Typing(_)) => false,
                     Err(broadcast::error::RecvError::Lagged(_)) => true,
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
@@ -343,6 +429,7 @@ async fn session(mut socket: WebSocket, app: App, auth: Auth, room: i64, space: 
         }
     }
     app.voice.remove(room, &id);
+    announce(&app, room, space).await;
 }
 
 #[cfg(test)]
@@ -367,6 +454,7 @@ mod tests {
         let hub = Hub {
             room_peers: Mutex::default(),
             ice_servers: vec![],
+            turn: None,
         };
         let join = |room, id| {
             let (send, receive) = mpsc::channel(12);
@@ -406,5 +494,48 @@ mod tests {
         assert!(!join(1, "f").0);
         hub.remove(1, "a");
         assert!(join(1, "f").0);
+    }
+
+    #[test]
+    fn members_are_listed_once_and_quality_levels_are_checked() {
+        let hub = Hub {
+            room_peers: Mutex::default(),
+            ice_servers: vec![],
+            turn: None,
+        };
+        let (first, _first_events) = mpsc::channel(8);
+        let (second, _second_events) = mpsc::channel(8);
+        assert!(hub.add(1, peer("a"), first, Arc::new(Notify::new())));
+        assert!(hub.add(1, peer("b"), second, Arc::new(Notify::new())));
+        assert_eq!(hub.members(1).len(), 1, "one user in two tabs is listed once");
+        assert!(hub.members(2).is_empty());
+        assert!(Rtc::Quality { level: "hd".into() }.valid());
+        assert!(!Rtc::Quality { level: "8k".into() }.valid());
+    }
+
+    #[test]
+    fn turn_credentials_match_coturn_and_expire() {
+        // Reference value computed with Python's hmac/sha1 for coturn's use-auth-secret scheme.
+        assert_eq!(
+            turn_credential("coturn-shared-secret", "1700086400:7"),
+            "HJhTmlJZTTIsoMB4BEUASXI11d4="
+        );
+        let hub = Hub {
+            room_peers: Mutex::default(),
+            ice_servers: vec![],
+            turn: Some(Turn {
+                urls: vec!["turn:relay.example.net:3478".into()],
+                secret: "coturn-shared-secret".into(),
+            }),
+        };
+        let servers = hub.ice_for(7);
+        let username = servers[0].username.as_deref().unwrap();
+        let (expiry, user) = username.split_once(':').unwrap();
+        assert_eq!(user, "7");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert!(expiry.parse::<u64>().unwrap() > now);
+        assert_eq!(servers[0].credential.as_deref(), Some(turn_credential("coturn-shared-secret", username).as_str()));
+        assert!(valid_ice_url("turns:relay.example.net:443?transport=tcp", &["turn", "turns"]));
+        assert!(!valid_ice_url("stun:relay.example.net", &["turn", "turns"]));
     }
 }

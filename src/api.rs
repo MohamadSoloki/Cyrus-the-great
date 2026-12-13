@@ -6,16 +6,16 @@ use argon2::{
 use axum::{
     Json, Router,
     extract::{
-        DefaultBodyLimit, FromRequestParts, Multipart, Path, Query, State, WebSocketUpgrade, ws,
+        ConnectInfo, DefaultBodyLimit, FromRequestParts, Multipart, Path, Query, State, WebSocketUpgrade, ws,
     },
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
@@ -28,6 +28,18 @@ pub fn routes() -> Router<App> {
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/home", get(home))
+        .route("/presence", put(set_presence))
+        .route("/search", get(search_everywhere))
+        .route("/preview", get(link_preview))
+        .route("/scheduled", get(list_scheduled))
+        .route("/scheduled/{id}", axum::routing::delete(cancel_scheduled))
+        .route("/rooms/{room}/scheduled", post(schedule_message))
+        .route("/rooms/{room}/draft", get(get_draft).put(put_draft))
+        .route("/rooms/{room}/messages/{id}/replies", get(replies))
+        .route("/phone", get(get_phone).put(put_phone))
+        .route("/contacts/match", post(match_contacts))
+        .route("/keys", put(put_key))
+        .route("/keys/{user}", get(get_key))
         .route("/update", get(update_status))
         .route("/update/install", post(install_update))
         .route("/profile", patch(profile_name))
@@ -46,8 +58,15 @@ pub fn routes() -> Router<App> {
             "/spaces/{space}/members/{member}",
             patch(update_member).delete(remove_member),
         )
+        .route("/spaces/{space}/members/{member}/ban", post(ban_member))
+        .route("/spaces/{space}/members/{member}/timeout", post(timeout_member))
+        .route("/spaces/{space}/bans", get(list_bans))
+        .route("/spaces/{space}/bans/{user}", axum::routing::delete(unban))
         .route("/spaces/{space}/export", get(export_space))
         .route("/direct", post(open_direct))
+        .route("/groups", post(create_group))
+        .route("/rooms/{room}/people", get(group_people).post(group_add))
+        .route("/rooms/{room}/leave", post(group_leave))
         .route("/rooms/{room}/history", get(history))
         .route("/rooms/{room}/files", get(shared_files))
         .route("/rooms/{room}/events", get(events))
@@ -61,6 +80,11 @@ pub fn routes() -> Router<App> {
         .route("/rooms/{room}/messages/{id}/file", get(download_file))
         .route("/rooms/{room}/messages/{id}", patch(edit).delete(delete))
         .route("/rooms/{room}/messages/{id}/like", post(like))
+        .route("/rooms/{room}/messages/{id}/react", post(react))
+        .route("/rooms/{room}/messages/{id}/pin", post(pin))
+        .route("/rooms/{room}/forward", post(forward))
+        .route("/rooms/{room}/pins", get(pins))
+        .route("/rooms/{room}/typing", get(typing_now).post(typing))
         .route("/rooms/{room}/live", get(live))
         .route("/rooms/{room}/voice", get(crate::voice::upgrade))
 }
@@ -97,6 +121,14 @@ impl Auth {
         app.db(move |db| query(db, store::session(db, &token, now())?))
             .await
     }
+}
+
+/// Encrypted direct messages are base64 ciphertext, so they may be longer than the plain text limit.
+fn message_text(value: String) -> Result<String> {
+    if value.starts_with("e2e1:") {
+        return text(value, 24_000, "That encrypted message is too long.");
+    }
+    text(value, 4_000, "Write a message up to 4,000 characters.")
 }
 
 fn text(value: String, max: usize, message: &'static str) -> Result<String> {
@@ -168,7 +200,22 @@ struct Register {
     password: String,
 }
 
-async fn register(State(app): State<App>, Json(input): Json<Register>) -> Result<Response> {
+/// The caller's address: the socket peer, or the proxy's X-Forwarded-For when Cyrus sits behind one.
+fn client_ip(app: &App, peer: SocketAddr, headers: &HeaderMap) -> String {
+    let forwarded = app
+        .proxied
+        .then(|| headers.get("x-forwarded-for")?.to_str().ok()?.rsplit(',').next().map(|ip| ip.trim().to_owned()))
+        .flatten();
+    forwarded.unwrap_or_else(|| peer.ip().to_string())
+}
+
+async fn register(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<Register>,
+) -> Result<Response> {
+    app.limits.hit(&format!("register:{}", client_ip(&app, peer, &headers)), 5, Duration::from_secs(3600))?;
     let handle = handle(input.handle)?;
     let name = text(input.name, 50, "Enter a display name up to 50 characters.")?;
     if input.password.chars().count() < 8 || input.password.len() > 256 {
@@ -209,7 +256,14 @@ struct Login {
     password: String,
 }
 
-async fn login(State(app): State<App>, Json(input): Json<Login>) -> Result<Response> {
+async fn login(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<Login>,
+) -> Result<Response> {
+    let window = Duration::from_secs(300);
+    app.limits.hit(&format!("login-ip:{}", client_ip(&app, peer, &headers)), 30, window)?;
     let invalid = || {
         Error(
             StatusCode::UNAUTHORIZED,
@@ -217,6 +271,7 @@ async fn login(State(app): State<App>, Json(input): Json<Login>) -> Result<Respo
         )
     };
     let handle = handle(input.handle).map_err(|_| invalid())?;
+    app.limits.hit(&format!("login:{handle}"), 10, window)?;
     if input.password.len() > 256 {
         return Err(invalid());
     }
@@ -272,15 +327,64 @@ async fn logout(State(app): State<App>, auth: Auth) -> Result<Response> {
         .into_response())
 }
 
+/// A user counts as online while their client has polled recently.
+const ONLINE_SECONDS: u64 = 75;
+
 async fn home(State(app): State<App>, auth: Auth) -> Result<Json<Value>> {
-    auth.run(&app, |db, user| {
-        Ok(Json(json!({
-            "spaces": store::spaces(db, user.id)?,
-            "rooms": store::rooms(db, user.id)?,
-            "user": user,
-        })))
+    let (spaces, mut rooms, user, prefs) = auth
+        .run(&app, |db, user| {
+            let prefs = store::presence_prefs(db, &store::visible_users(db, user.id)?)?;
+            Ok((store::spaces(db, user.id)?, store::rooms(db, user.id)?, user, prefs))
+        })
+        .await?;
+    for room in rooms.iter_mut().filter(|room| room.voice || room.space_id.is_none()) {
+        room.voice_users = app.voice.members(room.id);
+    }
+    let presence = {
+        let mut seen = app.seen.lock().map_err(|_| Error::internal())?;
+        seen.insert(user.id, std::time::Instant::now());
+        prefs
+            .into_iter()
+            .map(|(id, (status, note))| {
+                let online = seen
+                    .get(&id)
+                    .is_some_and(|at| at.elapsed().as_secs() < ONLINE_SECONDS);
+                // Your own invisible status stays visible to you; everyone else sees offline.
+                let shown = if id == user.id { status.as_str() } else if !online || status == "invisible" { "offline" } else { status.as_str() };
+                let note = if shown == "offline" && id != user.id { "" } else { note.as_str() };
+                (id.to_string(), json!({"status": shown, "note": note}))
+            })
+            .collect::<serde_json::Map<_, _>>()
+    };
+    Ok(Json(json!({"spaces": spaces, "rooms": rooms, "user": user, "presence": presence})))
+}
+
+#[derive(Deserialize)]
+struct PresenceInput {
+    status: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn set_presence(
+    State(app): State<App>,
+    auth: Auth,
+    Json(input): Json<PresenceInput>,
+) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| {
+        store::set_presence(db, user.id, &input.status, &input.note)
     })
-    .await
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Tell every other member of the room's audience to refresh unread counts and previews.
+pub(crate) async fn wake(app: &App, room: i64, except: i64) {
+    if let Ok(users) = app.db(move |db| store::audience(db, room)).await {
+        for id in users.into_iter().filter(|id| *id != except) {
+            app.signal(Signal::User(id));
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -495,6 +599,9 @@ async fn join_space(
                 )
                 .optional()?
                 .ok_or(Error::not_found("This invitation is invalid or expired."))?;
+            if store::is_banned(&tx, space, user.id)? {
+                return Err(Error::forbidden("You cannot join this community."));
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO members VALUES (?,?,'member')",
                 params![space, user.id],
@@ -561,11 +668,7 @@ async fn remove_member(
     Path((space, member)): Path<(i64, i64)>,
 ) -> Result<StatusCode> {
     auth.run(&app, move |db, user| {
-        let actor = store::manager(db, space, user.id)?;
-        let target = store::role(db, space, member)?;
-        if target == "owner" || (target == "moderator" && actor != "owner") {
-            return Err(Error::forbidden("You cannot remove this member."));
-        }
+        store::moderate(db, space, user.id, member)?;
         let tx = db.transaction()?;
         tx.execute(
             "DELETE FROM members WHERE space_id=? AND user_id=?",
@@ -760,6 +863,7 @@ struct SendInput {
     nonce: String,
     reply_to: Option<i64>,
     sender: Option<i64>,
+    voice_seconds: Option<i64>,
 }
 #[derive(Deserialize)]
 struct Edit {
@@ -789,11 +893,7 @@ async fn publish_message(
     let content = if file.is_some() && input.content.trim().is_empty() {
         String::new()
     } else {
-        text(
-            input.content,
-            4_000,
-            "Write a message up to 4,000 characters.",
-        )?
+        message_text(input.content)?
     };
     let nonce = Uuid::parse_str(&input.nonce)
         .map_err(|_| Error::bad("A valid send ID is required."))?
@@ -805,9 +905,13 @@ async fn publish_message(
         nonce,
         reply_to: input.reply_to,
         file,
+        forwarded: None,
     };
+    let user_typing = app.clone();
+    let limits = app.limits.clone();
     let result = auth
         .run(&app, move |db, user| {
+            limits.hit(&format!("send:{}", user.id), 20, Duration::from_secs(10))?;
             if sender.is_some_and(|id| id != user.id) {
                 return Err(Error::forbidden(
                     "Sign back in to the account that queued this message.",
@@ -816,7 +920,13 @@ async fn publish_message(
             store::send(db, room, user.id, input, now())
         })
         .await?;
+    user_typing
+        .typing
+        .lock()
+        .map_err(|_| Error::internal())?
+        .remove(&(room, result.user.id));
     app.signal(Signal::Room(room));
+    wake(&app, room, result.user.id).await;
     Ok(Json(result))
 }
 
@@ -883,13 +993,20 @@ async fn send_file(
                     name,
                     image_type,
                     data: data.to_vec(),
+                    voice_seconds: None,
                 });
             }
             _ => return Err(Error::bad("Attach one file per message.")),
         }
     }
     let message = message.ok_or(Error::bad("Message information is required."))?;
-    let file = file.ok_or(Error::bad("Select a file to send."))?;
+    let mut file = file.ok_or(Error::bad("Select a file to send."))?;
+    if let Some(seconds) = message.voice_seconds {
+        if !(1..=600).contains(&seconds) || audio_type(&file.data).is_none() {
+            return Err(Error::bad("Voice messages must be audio up to 10 minutes."));
+        }
+        file.voice_seconds = Some(seconds);
+    }
     publish_message(app, auth, room, message, Some(file)).await
 }
 
@@ -902,6 +1019,18 @@ fn image_type(data: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
         Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn audio_type(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        Some("audio/webm")
+    } else if data.starts_with(b"OggS") {
+        Some("audio/ogg")
+    } else if data.get(4..8) == Some(b"ftyp") {
+        Some("audio/mp4")
     } else {
         None
     }
@@ -924,7 +1053,15 @@ async fn download_file(
             store::message_file(db, room, user.id, id)
         })
         .await?;
-    let image = file.image_type.as_deref().filter(|_| query.preview);
+    let voice = file
+        .voice_seconds
+        .and_then(|_| audio_type(&file.data))
+        .filter(|_| query.preview);
+    let image = file
+        .image_type
+        .as_deref()
+        .filter(|_| query.preview)
+        .or(voice);
     let encoded = file
         .name
         .bytes()
@@ -970,11 +1107,7 @@ async fn edit(
     Path((room, id)): Path<(i64, i64)>,
     Json(input): Json<Edit>,
 ) -> Result<StatusCode> {
-    let content = text(
-        input.content,
-        4_000,
-        "Write a message up to 4,000 characters.",
-    )?;
+    let content = message_text(input.content)?;
     mutate(app, auth, room, id, store::Change::Edit(content)).await
 }
 
@@ -992,7 +1125,131 @@ async fn like(
     Path((room, id)): Path<(i64, i64)>,
     Json(input): Json<Like>,
 ) -> Result<StatusCode> {
-    mutate(app, auth, room, id, store::Change::Like(input.liked)).await
+    mutate(
+        app,
+        auth,
+        room,
+        id,
+        store::Change::React("❤️".into(), input.liked),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct React {
+    emoji: String,
+    on: bool,
+}
+
+async fn react(
+    State(app): State<App>,
+    auth: Auth,
+    Path((room, id)): Path<(i64, i64)>,
+    Json(input): Json<React>,
+) -> Result<StatusCode> {
+    mutate(
+        app,
+        auth,
+        room,
+        id,
+        store::Change::React(input.emoji, input.on),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct Pin {
+    pinned: bool,
+}
+
+async fn pin(
+    State(app): State<App>,
+    auth: Auth,
+    Path((room, id)): Path<(i64, i64)>,
+    Json(input): Json<Pin>,
+) -> Result<StatusCode> {
+    mutate(app, auth, room, id, store::Change::Pin(input.pinned)).await
+}
+
+async fn pins(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+) -> Result<Json<Vec<store::Message>>> {
+    auth.run(&app, move |db, user| Ok(Json(store::pins(db, room, user.id)?)))
+        .await
+}
+
+#[derive(Deserialize)]
+struct Forward {
+    from_room: i64,
+    message_id: i64,
+    nonce: String,
+}
+
+async fn forward(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+    Json(input): Json<Forward>,
+) -> Result<Json<store::Message>> {
+    let nonce = Uuid::parse_str(&input.nonce)
+        .map_err(|_| Error::bad("A valid send ID is required."))?
+        .simple()
+        .to_string();
+    let limits = app.limits.clone();
+    let result = auth
+        .run(&app, move |db, user| {
+            limits.hit(&format!("send:{}", user.id), 20, Duration::from_secs(10))?;
+            store::forward(db, room, user.id, input.from_room, input.message_id, nonce, now())
+        })
+        .await?;
+    app.signal(Signal::Room(room));
+    wake(&app, room, result.user.id).await;
+    Ok(Json(result))
+}
+
+const TYPING_SECONDS: u64 = 5;
+
+async fn typing(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+) -> Result<StatusCode> {
+    let user = auth
+        .run(&app, move |db, user| {
+            store::room_access(db, room, user.id)?;
+            Ok(user)
+        })
+        .await?;
+    {
+        let mut typing = app.typing.lock().map_err(|_| Error::internal())?;
+        typing.retain(|_, (at, _)| at.elapsed().as_secs() < TYPING_SECONDS);
+        typing.insert((room, user.id), (std::time::Instant::now(), user.name));
+    }
+    app.signal(Signal::Typing(room));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn typing_now(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+) -> Result<Json<Vec<String>>> {
+    let me = auth
+        .run(&app, move |db, user| {
+            store::room_access(db, room, user.id)?;
+            Ok(user.id)
+        })
+        .await?;
+    let typing = app.typing.lock().map_err(|_| Error::internal())?;
+    let mut names: Vec<_> = typing
+        .iter()
+        .filter(|((r, u), (at, _))| *r == room && *u != me && at.elapsed().as_secs() < TYPING_SECONDS)
+        .map(|(_, (_, name))| name.clone())
+        .collect();
+    names.sort();
+    Ok(Json(names))
 }
 
 async fn live(
@@ -1032,6 +1289,7 @@ async fn follow(
             _ = heartbeat.tick() => "sync",
             signal = receiver.recv() => match signal {
                 Ok(Signal::Room(id)) if room == id => "sync",
+                Ok(Signal::Typing(id)) if room == id => "typing",
                 Ok(Signal::Space(id)) if space == Some(id) => "refresh",
                 Ok(Signal::User(id)) if user == id => "refresh",
                 Err(RecvError::Lagged(_)) => "refresh",
@@ -1061,4 +1319,293 @@ async fn follow(
             break;
         }
     }
+}
+
+#[derive(Deserialize)]
+struct GroupInput {
+    name: String,
+    handles: Vec<String>,
+}
+
+async fn create_group(
+    State(app): State<App>,
+    auth: Auth,
+    Json(input): Json<GroupInput>,
+) -> Result<Json<Value>> {
+    if input.handles.len() > store::GROUP_MAX {
+        return Err(Error::bad("A group needs 2 to 9 other people."));
+    }
+    let handles = input.handles.into_iter().map(handle).collect::<Result<Vec<_>>>()?;
+    let (room, people) = auth
+        .run(&app, move |db, user| store::create_group(db, user.id, &input.name, &handles))
+        .await?;
+    for id in people {
+        app.signal(Signal::User(id));
+    }
+    Ok(Json(json!({"room_id": room})))
+}
+
+async fn group_people(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+) -> Result<Json<Vec<store::User>>> {
+    auth.run(&app, move |db, user| Ok(Json(store::group_people(db, room, user.id)?)))
+        .await
+}
+
+async fn group_add(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+    Json(input): Json<DirectInput>,
+) -> Result<StatusCode> {
+    let handle = handle(input.handle)?;
+    let added = auth
+        .run(&app, move |db, user| store::group_add(db, room, user.id, &handle))
+        .await?;
+    app.signal(Signal::User(added));
+    wake(&app, room, added).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn group_leave(State(app): State<App>, auth: Auth, Path(room): Path<i64>) -> Result<StatusCode> {
+    let me = auth
+        .run(&app, move |db, user| {
+            store::group_leave(db, room, user.id)?;
+            Ok(user.id)
+        })
+        .await?;
+    app.signal(Signal::User(me));
+    wake(&app, room, me).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn ban_member(
+    State(app): State<App>,
+    auth: Auth,
+    Path((space, member)): Path<(i64, i64)>,
+) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| store::ban(db, space, user.id, member)).await?;
+    app.signal(Signal::Space(space));
+    app.signal(Signal::User(member));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct TimeoutInput {
+    minutes: i64,
+}
+
+async fn timeout_member(
+    State(app): State<App>,
+    auth: Auth,
+    Path((space, member)): Path<(i64, i64)>,
+    Json(input): Json<TimeoutInput>,
+) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| {
+        store::set_timeout(db, space, user.id, member, input.minutes, now())
+    })
+    .await?;
+    app.signal(Signal::Space(space));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_bans(
+    State(app): State<App>,
+    auth: Auth,
+    Path(space): Path<i64>,
+) -> Result<Json<Vec<store::User>>> {
+    auth.run(&app, move |db, user| Ok(Json(store::bans(db, space, user.id)?))).await
+}
+
+async fn unban(
+    State(app): State<App>,
+    auth: Auth,
+    Path((space, target)): Path<(i64, i64)>,
+) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| store::unban(db, space, user.id, target)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct KeyInput {
+    public_key: String,
+    #[serde(default)]
+    replace: bool,
+}
+
+async fn put_key(State(app): State<App>, auth: Auth, Json(input): Json<KeyInput>) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| store::set_key(db, user.id, &input.public_key, input.replace)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_key(State(app): State<App>, auth: Auth, Path(target): Path<i64>) -> Result<Json<Value>> {
+    let key = auth.run(&app, move |db, user| store::get_key(db, user.id, target)).await?;
+    Ok(Json(json!({"public_key": key})))
+}
+
+#[derive(Deserialize)]
+struct SearchAll {
+    q: String,
+}
+
+async fn search_everywhere(
+    State(app): State<App>,
+    auth: Auth,
+    Query(input): Query<SearchAll>,
+) -> Result<Json<Vec<store::Message>>> {
+    let query = input.q.trim().to_owned();
+    if query.chars().count() < 2 || query.chars().count() > 100 {
+        return Err(Error::bad("Search for 2 to 100 characters."));
+    }
+    auth.run(&app, move |db, user| Ok(Json(store::search_all(db, user.id, &query)?))).await
+}
+
+async fn replies(
+    State(app): State<App>,
+    auth: Auth,
+    Path((room, id)): Path<(i64, i64)>,
+) -> Result<Json<Vec<store::Message>>> {
+    auth.run(&app, move |db, user| Ok(Json(store::replies(db, room, user.id, id)?))).await
+}
+
+#[derive(Deserialize)]
+struct DraftInput {
+    content: String,
+}
+
+async fn get_draft(State(app): State<App>, auth: Auth, Path(room): Path<i64>) -> Result<Json<Value>> {
+    let content = auth.run(&app, move |db, user| store::draft(db, room, user.id)).await?;
+    Ok(Json(json!({"content": content})))
+}
+
+async fn put_draft(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+    Json(input): Json<DraftInput>,
+) -> Result<StatusCode> {
+    if input.content.chars().count() > 24_000 {
+        return Err(Error::bad("That draft is too long."));
+    }
+    auth.run(&app, move |db, user| store::set_draft(db, room, user.id, &input.content)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ScheduleInput {
+    content: String,
+    send_at: i64,
+    reply_to: Option<i64>,
+}
+
+async fn schedule_message(
+    State(app): State<App>,
+    auth: Auth,
+    Path(room): Path<i64>,
+    Json(input): Json<ScheduleInput>,
+) -> Result<Json<store::Scheduled>> {
+    let content = message_text(input.content)?;
+    auth.run(&app, move |db, user| {
+        Ok(Json(store::schedule(db, room, user.id, &content, input.reply_to, input.send_at, now())?))
+    })
+    .await
+}
+
+async fn list_scheduled(State(app): State<App>, auth: Auth) -> Result<Json<Vec<store::Scheduled>>> {
+    auth.run(&app, |db, user| Ok(Json(store::scheduled(db, user.id)?))).await
+}
+
+async fn cancel_scheduled(State(app): State<App>, auth: Auth, Path(id): Path<i64>) -> Result<StatusCode> {
+    auth.run(&app, move |db, user| store::cancel_scheduled(db, user.id, id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct PreviewQuery {
+    url: String,
+}
+
+async fn link_preview(
+    State(app): State<App>,
+    auth: Auth,
+    Query(input): Query<PreviewQuery>,
+) -> Result<Response> {
+    let url = input.url.trim().to_owned();
+    if url.len() > 2_000 {
+        return Err(Error::bad("That link is too long."));
+    }
+    let limits = app.limits.clone();
+    let cached = {
+        let url = url.clone();
+        auth.run(&app, move |db, user| {
+            limits.hit(&format!("preview:{}", user.id), 40, Duration::from_secs(60))?;
+            store::cached_preview(db, &url, now())
+        })
+        .await?
+    };
+    let preview = match cached {
+        Some(known) => known,
+        None => {
+            let found = crate::preview::fetch(&url, false).await;
+            let (stored, key) = (found.clone(), url.clone());
+            app.db(move |db| store::cache_preview(db, &key, stored.as_ref(), now())).await?;
+            found
+        }
+    };
+    Ok(match preview {
+        Some(preview) => Json(preview).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
+}
+
+async fn get_phone(State(app): State<App>, auth: Auth) -> Result<Json<Value>> {
+    let (set, discoverable) = auth.run(&app, |db, user| store::phone_state(db, user.id)).await?;
+    Ok(Json(json!({"set": set, "discoverable": discoverable})))
+}
+
+#[derive(Deserialize)]
+struct PhoneInput {
+    phone: Option<String>,
+    #[serde(default = "yes")]
+    discoverable: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+async fn put_phone(State(app): State<App>, auth: Auth, Json(input): Json<PhoneInput>) -> Result<StatusCode> {
+    let limits = app.limits.clone();
+    auth.run(&app, move |db, user| {
+        limits.hit(&format!("phone:{}", user.id), 10, Duration::from_secs(3600))?;
+        store::set_phone(db, user.id, input.phone.as_deref(), input.discoverable)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ContactsInput {
+    numbers: Vec<String>,
+}
+
+/// Find Cyrus accounts for phone numbers (a contact list). Numbers are hashed for the lookup and never stored.
+async fn match_contacts(
+    State(app): State<App>,
+    auth: Auth,
+    Json(input): Json<ContactsInput>,
+) -> Result<Json<Value>> {
+    if input.numbers.len() > 3_000 {
+        return Err(Error::bad("Check up to 3,000 numbers at a time."));
+    }
+    let limits = app.limits.clone();
+    let found = auth
+        .run(&app, move |db, user| {
+            limits.hit(&format!("contacts:{}", user.id), 12, Duration::from_secs(3600))?;
+            store::match_phones(db, user.id, &input.numbers)
+        })
+        .await?;
+    Ok(Json(json!(found.into_iter().map(|(phone, user)| json!({"phone": phone, "user": user})).collect::<Vec<_>>())))
 }

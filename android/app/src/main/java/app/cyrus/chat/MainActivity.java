@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -16,6 +17,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.ContactsContract;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -24,6 +26,7 @@ import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.URLUtil;
@@ -57,18 +60,21 @@ import java.util.concurrent.Executors;
 
 import javax.net.ssl.HttpsURLConnection;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
-    private static final int PAPER = Color.rgb(16, 23, 22);
-    private static final int SURFACE = Color.rgb(27, 38, 35);
-    private static final int TEXT = Color.rgb(231, 244, 239);
-    private static final int MUTED = Color.rgb(166, 189, 180);
-    private static final int MINT = Color.rgb(165, 239, 206);
+    private static final int PAPER = Color.rgb(29, 30, 34);
+    private static final int SURFACE = Color.rgb(42, 44, 49);
+    private static final int TEXT = Color.rgb(220, 222, 225);
+    private static final int MUTED = Color.rgb(182, 186, 193);
+    private static final int MINT = Color.rgb(170, 180, 255);
     private static final int ERROR = Color.rgb(255, 169, 155);
     private static final int MEDIA_PERMISSIONS = 1;
     private static final int PICK_IMAGE = 2;
+    private static final int CONTACTS = 3;
+    private static final int MAX_CONTACTS = 5000;
 
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private SharedPreferences preferences;
@@ -146,7 +152,7 @@ public final class MainActivity extends Activity {
         address.setMinHeight(dp(52));
         address.setPadding(dp(14), dp(10), dp(14), dp(10));
         GradientDrawable addressBackground = rounded(SURFACE, 12);
-        addressBackground.setStroke(dp(1), Color.rgb(86, 116, 105));
+        addressBackground.setStroke(dp(1), Color.rgb(84, 86, 94));
         address.setBackground(addressBackground);
         add(form, address, 6);
 
@@ -289,6 +295,7 @@ public final class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WorkspaceNavigation());
         web.setWebChromeClient(new WorkspaceChrome());
+        web.addJavascriptInterface(new ContactsBridge(), "CyrusAndroid");
         web.setDownloadListener((url, agent, disposition, mime, length) -> saveAttachment(url, disposition));
         workspace.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
         web.loadUrl(origin + "/");
@@ -424,6 +431,11 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == CONTACTS) {
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) sendContacts();
+            else deliverContacts("{\"error\":\"denied\"}");
+            return;
+        }
         if (code != MEDIA_PERMISSIONS || pendingMedia == null) return;
         PermissionRequest request = pendingMedia;
         pendingMedia = null;
@@ -464,6 +476,43 @@ public final class MainActivity extends Activity {
         closeWeb();
         network.shutdownNow();
         super.onDestroy();
+    }
+
+    /** What the workspace page can ask of the phone: its contact list, only after the user allows it. */
+    private final class ContactsBridge {
+        @JavascriptInterface public void request() {
+            runOnUiThread(() -> {
+                if (!isWorkspaceOpen()) return;
+                if (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) sendContacts();
+                else requestPermissions(new String[]{Manifest.permission.READ_CONTACTS}, CONTACTS);
+            });
+        }
+    }
+
+    private void sendContacts() {
+        network.execute(() -> {
+            JSONArray list = new JSONArray();
+            try (Cursor cursor = getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER},
+                    null, null, null)) {
+                while (cursor != null && cursor.moveToNext() && list.length() < MAX_CONTACTS) {
+                    String number = cursor.getString(1);
+                    if (number == null) continue;
+                    String name = cursor.getString(0);
+                    list.put(new JSONObject().put("name", name == null ? number : name).put("number", number));
+                }
+            } catch (JSONException | SecurityException ignored) {
+                deliverContacts("{\"error\":\"failed\"}");
+                return;
+            }
+            deliverContacts(list.toString());
+        });
+    }
+
+    private void deliverContacts(String json) {
+        runOnUiThread(() -> {
+            if (isWorkspaceOpen()) web.evaluateJavascript("window.onCyrusContacts&&window.onCyrusContacts(" + JSONObject.quote(json) + ")", null);
+        });
     }
 
     private boolean isWorkspaceOpen() {

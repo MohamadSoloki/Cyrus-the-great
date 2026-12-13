@@ -3,8 +3,8 @@
 const appearanceKey = "cyrus.appearance.v2";
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
 const defaultThemes = [
-  ["system", "System"], ["light", "Light"], ["ash", "Ash"],
-  ["dark", "Dark"], ["onyx", "Onyx"], ["midnight", "Midnight"],
+  ["dark", "Dark"], ["light", "Light"], ["system", "System"],
+  ["ash", "Ash"], ["onyx", "Onyx"], ["midnight", "Midnight"],
 ];
 const lightThemes = [
   ["orchard-mist", "Orchard Mist", "#52a889", "#a9c376", "#d4df99"],
@@ -49,7 +49,7 @@ function validCustomTheme(value) {
 }
 
 function readAppearance() {
-  const defaults = { theme: "system", density: "cozy", size: "medium", darkSidebar: false, custom: initialCustomTheme };
+  const defaults = { theme: "dark", density: "cozy", size: "medium", darkSidebar: false, custom: initialCustomTheme };
   try {
     const saved = JSON.parse(localStorage.getItem(appearanceKey));
     const hasCustom = validCustomTheme(saved?.custom);
@@ -500,9 +500,9 @@ async function showSettings(tab, saved) {
     const content = node("div", "settings-layout");
     const navigation = node("nav", "settings-navigation");
     navigation.setAttribute("aria-label", "Settings sections");
-    const panels = { profile: profileEditor(profile), appearance: appearancePanel() };
+    const panels = { profile: profileEditor(profile), appearance: appearancePanel(), status: statusPanel(), encryption: encryptionPanel() };
     const tabs = {};
-    for (const [key, name] of [["profile","Profiles"],["appearance","Appearance"]]) {
+    for (const [key, name] of [["profile","Profiles"],["status","Status & alerts"],["encryption","Encryption"],["appearance","Appearance"]]) {
       tabs[key] = button(name, "settings-tab", () => select(key));
       navigation.append(tabs[key]);
     }
@@ -517,7 +517,7 @@ async function showSettings(tab, saved) {
         panels[name].hidden = !active;
       }
     }
-    content.append(navigation, panels.profile, panels.appearance);
+    content.append(navigation, panels.profile, panels.status, panels.encryption, panels.appearance);
     select(tab);
     dialog("User settings", [content], "settings-dialog");
   } catch (error) {
@@ -525,15 +525,19 @@ async function showSettings(tab, saved) {
   }
 }
 
-function formatInline(value) {
+function formatInline(value, mentions = []) {
   const output = document.createDocumentFragment();
-  const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\|\|[^|\n]+\|\||\*[^*\n]+\*|https?:\/\/[^\s<>]+)/giu;
+  const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\|\|[^|\n]+\|\||\*[^*\n]+\*|(?<![A-Za-z0-9_])@[A-Za-z0-9_]{3,24}|https?:\/\/[^\s<>]+)/giu;
   let previous = 0;
   for (const match of value.matchAll(pattern)) {
     const str = match[0];
     output.append(value.slice(previous, match.index));
     previous = match.index + str.length;
-    if (/^https?:/i.test(str)) {
+    if (str.startsWith("@")) {
+      const handle = str.slice(1).toLowerCase();
+      if (!mentions.includes(handle)) { output.append(str); continue; }
+      output.append(node("span", handle === home?.user.handle ? "mention-tag me" : "mention-tag", str));
+    } else if (/^https?:/i.test(str)) {
       const cleaned = str.replace(/[.,!?;:]+$/, "");
       try {
         const url = new URL(cleaned);
@@ -564,7 +568,7 @@ function formatInline(value) {
   return output;
 }
 
-function formatText(value) {
+function formatText(value, mentions = []) {
   const output = document.createDocumentFragment();
   const blocks = value.split(/\r?\n/);
   for (let index = 0; index < blocks.length; index++) {
@@ -581,7 +585,7 @@ function formatText(value) {
     }
     if (line.startsWith("> ")) {
       const quote = node("blockquote");
-      quote.append(formatInline(line.slice(2)));
+      quote.append(formatInline(line.slice(2), mentions));
       output.append(quote);
       continue;
     }
@@ -589,7 +593,7 @@ function formatText(value) {
       const list = node("ul");
       do {
         const item = node("li");
-        item.append(formatInline(blocks[index].slice(2)));
+        item.append(formatInline(blocks[index].slice(2), mentions));
         list.append(item);
         index++;
       } while (index < blocks.length && /^[-*] /.test(blocks[index]));
@@ -597,7 +601,7 @@ function formatText(value) {
       output.append(list);
       continue;
     }
-    output.append(formatInline(line));
+    output.append(formatInline(line, mentions));
     if (index < blocks.length - 1) output.append(node("br"));
   }
   return output;

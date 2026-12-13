@@ -1,0 +1,43 @@
+name: Windows build check
+
+on:
+  pull_request:
+  push:
+    branches: [main, discord-style-redesign]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Test, build, and package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'Could not set up stable Rust.' }
+          $env:CYRUS_WEBVIEW2_SDK = & .\scripts\get-webview2-sdk.ps1 -Destination (Join-Path $PWD 'target/webview2')
+          cargo test --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Cyrus tests failed.' }
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { throw 'The Windows build failed.' }
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install Inno Setup.' }
+          }
+          .\scripts\package-windows.ps1 -SkipBuild
+
+      - name: Keep the installer and ZIP for download
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: cyrus-windows
+          path: dist/*
+          retention-days: 14

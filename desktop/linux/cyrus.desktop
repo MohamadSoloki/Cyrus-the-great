@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Cyrus
+Comment=Community messenger with chat, voice and screen sharing
+Exec=@EXEC@
+Icon=cyrus
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+StartupWMClass=Cyrus

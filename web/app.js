@@ -29,9 +29,18 @@ const paths = {
   headphones: '<path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="5" height="7" rx="2"/><rect x="16" y="13" width="5" height="7" rx="2"/>',
   camera: '<rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 6-3v10l-6-3"/>',
   screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+  address_book: '<rect x="5" y="3" width="14" height="18" rx="2"/><circle cx="12" cy="10" r="2.5"/><path d="M8 17a4 4 0 0 1 8 0M3 8h2m-2 4h2m-2 4h2"/>',
   phone_off: '<path d="M3 15v-3a16 16 0 0 1 18 0v3h-5v-3a12 12 0 0 0-8 0v3H3Z"/>',
   fullscreen: '<path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/>',
+  smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14a4 4 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/>',
+  forward: '<path d="m15 5 6 6-6 6M21 11H9a5 5 0 0 0-5 5v3"/>',
+  pin: '<path d="M9 3h6l-1 6 3 3H7l3-3-1-6Zm3 9v9"/>',
+  play: '<path d="M8 5v14l11-7L8 5Z"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
   update: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  bell: '<path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4l2-2Zm4 4h4"/>',
+  bell_off: '<path d="m3 3 18 18M8 5a6 6 0 0 1 10 6v4m-2 2H4l2-2v-6c0-1 .2-2 .6-3M10 21h4"/>',
 };
 
 function icon(name) {
@@ -120,6 +129,7 @@ async function api(path, method = "GET", data, signal) {
   if (!response.ok) {
     throw new RequestError(response.status, value?.error || "Cyrus could not complete that request.");
   }
+  if (value && typeof value === "object") await e2eIngest(path, value);
   return value;
 }
 
@@ -171,6 +181,7 @@ function showAuth() {
   leaveVoice();
   stopThread();
   home = null;
+  presence = {};
   navRefresh = null;
   selectedSpace = null;
   drafts.clear();
@@ -188,7 +199,6 @@ function showWorkspace() {
   $("auth").hidden = true;
   $("auth-form").reset();
   $("workspace").hidden = false;
-  $("instance-label").textContent = location.hostname === "127.0.0.1" ? "Local instance" : location.hostname;
   renderSidebar();
   refreshUpdate();
   window.chrome?.webview?.postMessage("cyrus-ready");
@@ -197,6 +207,7 @@ function showWorkspace() {
 async function launch() {
   try {
     home = await api("/home");
+    applyHome(null, home);
     showWorkspace();
     await restoreOutbox(home.user.id);
     const saved = readLastRoom();
@@ -225,14 +236,47 @@ function canManage(space) {
   return Boolean(space && space.role !== "member");
 }
 
-function navButton(name, active, visual, action, unread = false) {
+function navButton(name, active, visual, action, unread = false, count = 0, mentions = 0) {
   const el = button(name, active ? "active" : "", action);
   el.replaceChildren(visual, node("span", "nav-label", name));
   if (active) el.setAttribute("aria-current", "true");
   if (unread) {
-    el.append(node("span", "unread"));
-    el.setAttribute("aria-label", `${name}, unread messages`);
+    el.append(count ? badge(count, mentions) : node("span", "unread"));
+    el.setAttribute("aria-label", `${name}, ${count || ""} unread messages${mentions ? `, ${mentions} mentions` : ""}`);
   }
+  return el;
+}
+
+function badge(count, mentions = 0) {
+  return node("span", mentions ? "badge mention" : "badge", count > 99 ? "99+" : String(count));
+}
+
+const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+function listTime(seconds) {
+  const when = new Date(seconds * 1000);
+  return when.toDateString() === new Date().toDateString() ? timeFormat.format(when) : dayFormat.format(when);
+}
+
+function previewText(last) {
+  const body = last.kind === "voice" ? "🎤 Voice message" : last.kind === "file" ? `📎 ${last.text}` : last.text;
+  return last.mine ? `You: ${body}` : body;
+}
+
+function directRow(item, active) {
+  const el = button(item.name, `dm-row${item.id === active ? " active" : ""}`, () => openRoom(item.id));
+  const top = node("span", "dm-top");
+  top.append(node("span", "nav-label", item.name));
+  if (item.last) top.append(node("time", "dm-time", listTime(item.last.created)));
+  const bottom = node("span", "dm-bottom");
+  bottom.append(node("span", "dm-preview", item.voice_users?.length ? "📞 Call in progress" : item.last ? previewText(item.last) : "No messages yet"));
+  if (item.unread_count) bottom.append(badge(item.unread_count, item.mentions));
+  const text = node("span", "dm-text");
+  text.append(top, bottom);
+  el.replaceChildren(item.group ? avatar(item.name, item.id, "nav-icon") : avatarWithStatus(item.name, item.peer_id || item.id, "nav-icon", item.peer_avatar), text);
+  if (item.id === active) el.setAttribute("aria-current", "true");
+  if (item.unread_count) el.classList.add("has-unread");
+  el.setAttribute("aria-label", `${item.name}${item.unread_count ? `, ${item.unread_count} unread` : ""}${item.last ? `. ${previewText(item.last)}` : ""}`);
   return el;
 }
 
@@ -247,23 +291,47 @@ function renderSidebar() {
   if (!home) return;
   const space = currentSpace();
   const rooms = home.rooms.filter(room => room.space_id === selectedSpace);
-  const directs = home.rooms.filter(room => room.space_id === null);
+  const textRooms = rooms.filter(room => !room.voice);
+  const voiceRooms = rooms.filter(room => room.voice);
+  const directs = home.rooms.filter(room => room.space_id === null)
+    .sort((a, b) => (b.last?.created || 0) - (a.last?.created || 0) || b.id - a.id);
   const active = current?.room.id;
   $("profile-name").textContent = home.user.name;
+  $("profile-dot").dataset.user = String(home.user.id);
+  paintPresence();
   setAvatar($("profile-avatar"), home.user.name, home.user.id, home.user.avatar);
-  list("space-list", home.spaces, JSON.stringify([home.spaces, selectedSpace]), item =>
-    navButton(item.name, item.id === selectedSpace, avatar(item.name, item.id, "nav-icon"), () => openSpace(item.id)),
-  "No communities yet.");
+  const unreadSpaces = new Set(home.rooms.filter(room => room.unread && !room.voice).map(room => room.space_id));
+  list("space-list", home.spaces, JSON.stringify([home.spaces, selectedSpace, [...unreadSpaces]]), item => {
+    const el = navButton(item.name, item.id === selectedSpace, avatar(item.name, item.id, "nav-icon"), () => openSpace(item.id), unreadSpaces.has(item.id));
+    el.title = item.name;
+    return el;
+  }, "");
+  $("home-button").classList.toggle("active", !space);
+  $("home-button").classList.toggle("has-unread", unreadSpaces.has(null));
+  $("sidebar-title").textContent = space ? space.name : "Direct messages";
+  $("switch-button").hidden = Boolean(space);
+  $("direct-section").hidden = Boolean(space);
   $("room-section").hidden = !space;
+  $("voice-section").hidden = !voiceRooms.length;
   $("room-button").hidden = !canManage(space);
+  const roomButton = item => {
+    const row = navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice, item.unread_count, item.mentions);
+    if (!item.voice_users?.length) return row;
+    const group = node("div", "voice-channel");
+    const members = node("ul", "voice-members");
+    for (const person of item.voice_users) {
+      const entry = node("li");
+      entry.append(avatar(person.name, person.id, "mini", person.avatar), node("span", "", person.name));
+      members.append(entry);
+    }
+    group.append(row, members);
+    return group;
+  };
   if (space) {
-    list("room-list", rooms, JSON.stringify([rooms, active]), item =>
-      navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice),
-    "No rooms yet.");
+    list("room-list", textRooms, JSON.stringify([textRooms, active]), roomButton, "No rooms yet.");
+    list("voice-list", voiceRooms, JSON.stringify([voiceRooms, active]), roomButton, "");
   }
-  list("direct-list", directs, JSON.stringify([directs, active]), item =>
-    navButton(item.name, item.id === active, avatar(item.name, item.peer_id || item.id, "nav-icon", item.peer_avatar), () => openRoom(item.id), item.unread),
-  "No direct messages yet.");
+  list("direct-list", directs, JSON.stringify([directs, active, directs.map(room => presenceOf(room.peer_id).status)]), item => directRow(item, active), "No direct messages yet.");
 }
 
 function setSidebar(open) {
@@ -287,7 +355,9 @@ async function refreshHome() {
     try {
       const next = await api("/home");
       if (home?.user.id !== account) return;
+      const previous = home;
       home = next;
+      applyHome(previous, next);
       if (voiceCall && !home.rooms.some(room => room.id === voiceCall.room.id)) leaveVoice("You no longer have access to that voice room.");
       if (current) {
         const room = home.rooms.find(item => item.id === current.room.id);
@@ -300,6 +370,7 @@ async function refreshHome() {
       }
       if (!currentSpace()) selectedSpace = null;
       renderSidebar();
+      paintVoice();
     } catch (error) {
       if (error.status === 401) showAuth();
       else throw error;
@@ -321,6 +392,9 @@ function stopThread() {
   current = null;
   clearTimeout(thread.retry);
   clearTimeout(thread.readTimer);
+  clearTyping(thread);
+  stopRecording(false);
+  $("pin-bar").hidden = true;
   thread.controller.abort();
   if (thread.socket) thread.socket.close();
 }
@@ -352,9 +426,10 @@ async function openRoom(id) {
   $("thread").hidden = false;
   $("welcome").hidden = true;
   $("thread-name").textContent = room.name;
-  $("thread-context").textContent = currentSpace()?.name || "Direct message";
+  paintMute();
+  $("thread-context").textContent = currentSpace()?.name || (room.group ? "Group" : "Direct message");
   $("thread-icon").replaceChildren(icon(room.voice ? "speaker" : room.space_id ? "hash" : "chat"));
-  $("voice-stage").hidden = !room.voice;
+  $("voice-stage").hidden = true;
   $("timeline").hidden = room.voice;
   $("composer").parentElement.hidden = room.voice;
   $("search-button").hidden = room.voice;
@@ -374,10 +449,13 @@ async function openRoom(id) {
   $("composer-error").textContent = "";
   $("send-button").disabled = false;
   refreshComposer();
+  restoreDraft(thread);
   renderTimeline(thread);
   setDetails(detailsOpen);
   setSidebar(false);
   renderSidebar();
+  paintVoice();
+  paintE2e();
   status("Connecting");
   connect(thread);
   await sync(thread);
@@ -399,6 +477,7 @@ function connect(thread) {
   });
   socket.addEventListener("message", event => {
     if (current !== thread) return;
+    if (event.data === "typing") { refreshTyping(thread); return; }
     if (event.data === "refresh") {
       refreshHome().then(() => { if (!$("details").hidden && current === thread) renderDetails(thread); }).catch(() => {});
     }
@@ -434,7 +513,7 @@ function scheduleRead(thread) {
       await api(`/rooms/${thread.room.id}/read`, "POST", { through: latest });
       thread.lastRead = latest;
       if (current !== thread) return;
-      thread.room.unread = false;
+      Object.assign(thread.room, { unread: false, unread_count: 0, mentions: 0 });
       renderSidebar();
     } catch { /* The next scroll or connection update can retry. */ }
   }, 300);
@@ -454,7 +533,8 @@ async function sync(thread) {
       if (!initial && !payload.reset && payload.revision === thread.revision && payload.read_through === thread.readThrough) continue;
       const stick = initial || nearBottom();
       const previousNewest = Math.max(0, ...thread.items.keys());
-      if (initial || payload.reset) {
+      const reload = initial || payload.reset;
+      if (reload) {
         payload = await api(`${path}/history`, "GET", undefined, thread.controller.signal);
         if (current !== thread) return;
         thread.items.clear();
@@ -464,19 +544,28 @@ async function sync(thread) {
       const changes = new Map(payload.messages.map(item => [item.id, item]));
       for (const item of payload.messages) {
         if (item.content === null) thread.items.delete(item.id);
-        else if (item.id >= minimum) thread.items.set(item.id, item);
+        else if (item.id >= minimum) {
+          if (!reload) countReply(thread, item);
+          thread.items.set(item.id, item);
+        }
       }
       for (const item of thread.items.values()) {
         const reply = changes.get(item.reply_to);
         if (reply) item.reply_preview = reply.content === null ? null : (reply.content || reply.file?.name)?.slice(0, 120);
       }
+      if (reload) loadPins(thread);
+      else applyPins(thread, payload.messages);
+      if (thread.typingNames?.length) refreshTyping(thread);
       thread.revision = payload.revision;
       thread.readThrough = payload.read_through;
       renderTimeline(thread);
       if (stick) scrollBottom();
       scheduleRead(thread);
-      if (!initial && payload.messages.some(item => item.id > previousNewest && item.user.id !== home.user.id)) {
-        $("announce").textContent = `New message in ${thread.room.name}.`;
+      if (!initial && payload.messages.some(item => item.id > previousNewest)) {
+        refreshHome().catch(() => {});
+        if (payload.messages.some(item => item.id > previousNewest && item.user.id !== home.user.id)) {
+          $("announce").textContent = `New message in ${thread.room.name}.`;
+        }
       }
     } while (thread.pendingSync && current === thread);
   } catch (error) {
@@ -512,6 +601,8 @@ async function olderMessages(thread) {
   }
 }
 
+let openActions = null; // message whose actions are shown on touch screens
+
 function messageRow(thread, item, grouped) {
   const entry = node("li", grouped ? "message grouped" : "message");
   entry.dataset.id = item.id;
@@ -529,6 +620,7 @@ function messageRow(thread, item, grouped) {
     byline.append(node("span", "send-state", read ? "Read" : "Sent"));
   }
   body.append(byline);
+  if (item.forwarded) body.append(node("div", "forwarded", `Forwarded from ${item.forwarded}`));
   if (item.reply_to) {
     const parent = thread.items.get(item.reply_to);
     const preview = button("Go to original message", "reply-preview", () => jumpTo(item.reply_to), "reply");
@@ -537,21 +629,26 @@ function messageRow(thread, item, grouped) {
   }
   if (item.content) {
     const copy = node("div", "message-copy");
-    copy.append(formatText(item.content));
+    copy.append(formatText(item.content, item.mentions));
     body.append(copy);
+    if (!e2eEncrypted(thread.room)) addLinkCard(body, item.content);
   }
+  if (item.replies > 0) body.append(button(`${item.replies} ${item.replies === 1 ? "reply" : "replies"}`, "thread-link", () => openThread(thread, item)));
   if (item.file) body.append(attachmentCard(thread.room.id, item));
-  if (item.likes) {
-    const reaction = button(item.liked ? "Remove like" : "Like message", "like-chip", () => likeMessage(thread, item), "heart");
-    reaction.append(node("span", "", String(item.likes)));
-    reaction.setAttribute("aria-pressed", String(item.liked));
-    body.append(reaction);
-  }
+  const chips = reactionChips(thread, item);
+  if (chips) body.append(chips);
   const actions = node("div", "message-actions");
+  const reactButton = button("Add reaction", "small-icon", event => openReactionPicker(thread, item, event.currentTarget), "smile");
+  reactButton.dataset.picker = "1";
+  if (item.mentions?.includes(home.user.handle) && item.user.id !== home.user.id) entry.classList.add("mentioned");
   actions.append(
     button("Reply to message", "small-icon", () => setContext("reply", item), "reply"),
-    button(item.liked ? "Remove like" : "Like message", "small-icon", () => likeMessage(thread, item), "heart"),
+    reactButton,
+    ...(e2eEncrypted(thread.room) || item.undecryptable ? [] : [button("Forward message", "small-icon", () => forwardMessage(thread, item), "forward")]),
   );
+  if (!thread.room.space_id || canManage(currentSpace())) {
+    actions.append(button(item.pinned ? "Unpin message" : "Pin message", "small-icon", () => pinMessage(thread, item), "pin"));
+  }
   const own = item.user.id === home.user.id;
   if (own) actions.append(button("Edit message", "small-icon", () => setContext("edit", item), "edit"));
   if (own || canManage(currentSpace())) actions.append(button("Delete message", "small-icon", () => confirmDelete(thread, item), "trash"));
@@ -559,6 +656,14 @@ function messageRow(thread, item, grouped) {
   const portrait = button(`Open profile for ${user.name}`, "message-portrait", () => openProfile(user.id));
   portrait.setAttribute("aria-label", `Open profile for ${user.name}`);
   portrait.replaceChildren(avatar(user.name, user.id, "", user.avatar));
+  if (openActions === item.id) entry.classList.add("actions-open");
+  entry.addEventListener("click", event => {
+    if (!matchMedia("(pointer: coarse)").matches || event.target.closest("button, a, input, textarea, .voice-player")) return;
+    const open = openActions !== item.id;
+    document.querySelectorAll(".message.actions-open").forEach(row => row.classList.remove("actions-open"));
+    openActions = open ? item.id : null;
+    entry.classList.toggle("actions-open", open);
+  });
   entry.append(portrait, body, actions);
   entry.addEventListener("keydown", event => {
     if (event.target !== entry || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -578,6 +683,7 @@ function messageRow(thread, item, grouped) {
 
 function attachmentCard(room, item) {
   const file = item.file;
+  if (file.voice_seconds) return voicePlayer(room, item);
   const path = `/api/rooms/${room}/messages/${item.id}/file`;
   const card = node("div", "attachment-card");
   if (file.image_type) {
@@ -654,7 +760,7 @@ function refreshComposer() {
   const file = context?.type === "edit" ? null : drafts.get(current?.room.id)?.file;
   $("attachment-draft").hidden = !file;
   $("attachment-draft-name").textContent = file?.name || "";
-  $("attach-button").disabled = context?.type === "edit";
+  $("attach-button").disabled = $("record-button").disabled = $("schedule-button").disabled = context?.type === "edit";
   $("composer-context").hidden = !context;
   $("composer-context-text").textContent = !context ? "" : context.type === "edit"
     ? "Editing your message"
@@ -693,12 +799,14 @@ async function sendMessage(event) {
   $("composer-error").textContent = "";
   const path = `/rooms/${thread.room.id}/messages`;
   try {
+    const sealed = await e2eSeal(thread.room, content);
     if (context?.type === "edit") {
-      await api(`${path}/${context.item.id}`, "PATCH", { content });
+      await api(`${path}/${context.item.id}`, "PATCH", { content: sealed });
     } else {
       const replyTo = context?.item.id ?? null;
-      await enqueueMessage(thread.room.id, home.user.id, content, replyTo, file);
+      await enqueueMessage(thread.room.id, home.user.id, sealed, replyTo, file);
       if (drafts.get(thread.room.id) === draft) drafts.delete(thread.room.id);
+      saveDraft(thread.room, "");
       wakeOutbox();
     }
     thread.context = null;
@@ -708,7 +816,7 @@ async function sendMessage(event) {
     if (context?.type === "edit") await sync(thread);
     else { renderTimeline(thread); scrollBottom(); }
   } catch (error) {
-    if (current === thread) $("composer-error").textContent = context?.type === "edit"
+    if (current === thread) $("composer-error").textContent = context?.type === "edit" || error.message.includes("encryption")
       ? error.message : "Cyrus could not save this message on this device. Try sending again.";
   } finally {
     thread.sendPending = false;
@@ -717,13 +825,6 @@ async function sendMessage(event) {
       $("compose-text").focus();
     }
   }
-}
-
-async function likeMessage(thread, item) {
-  try {
-    await api(`/rooms/${thread.room.id}/messages/${item.id}/like`, "POST", { liked: !item.liked });
-    await sync(thread);
-  } catch (error) { toast(error.message); }
 }
 
 function dialog(title, children, presentation = "") {
@@ -749,6 +850,7 @@ function formDialog(title, fields, label, action, description, extra = []) {
     input.placeholder = field.placeholder || "";
     input.value = field.value || "";
     input.autocomplete = "off";
+    if (field.type) input.type = field.type;
     if (field.pattern) input.pattern = field.pattern;
     wrapper.append(input);
     form.append(wrapper);
@@ -787,13 +889,14 @@ async function renderDetails(thread) {
   if (!current || current !== thread || $("details").hidden) return;
   const space = currentSpace();
   const about = node("section", "detail-block");
-  about.append(node("h3", "", space ? "Room topic" : "Direct message"),
-    node("p", "", thread.room.topic || (space ? "No topic has been set." : `Only you and ${thread.room.name} can see this conversation.`)));
+  about.append(node("h3", "", space ? "Room topic" : thread.room.group ? "Group" : "Direct message"),
+    node("p", "", thread.room.topic || (space ? "No topic has been set." : thread.room.group ? "Only the people listed here can see this group." : `Only you and ${thread.room.name} can see this conversation.`)));
   $("details-content").replaceChildren(about);
   if (!thread.room.voice) {
-    about.append(button("Shared files", "secondary", () => showSharedFiles(thread)));
+    about.append(button("Shared files", "secondary", () => showSharedFiles(thread)), button("Scheduled messages", "secondary", showScheduled));
   }
   if (!space) {
+    if (thread.room.group) groupDetails(thread, about);
     if (thread.room.peer_id) about.append(button("View profile", "secondary", () => openProfile(thread.room.peer_id)));
     return;
   }
@@ -803,7 +906,7 @@ async function renderDetails(thread) {
     moderator: "Moderator · Manage rooms and invitations, and moderate messages.",
     member: "Member · Read, post, and react in community rooms.",
   })[space.role]));
-  if (canManage(space)) block.append(button("Create invitation", "secondary", () => invite(space)));
+  if (canManage(space)) block.append(button("Create invitation", "secondary", () => invite(space)), button("Banned people", "secondary", () => showBans(space)));
   if (space.role === "owner") {
     const link = node("a", "text-button", "Export community");
     link.href = `/api/spaces/${space.id}/export`;
@@ -819,8 +922,8 @@ async function renderDetails(thread) {
     for (const member of members) {
       const row = node("div", "member-row");
       const meta = node("div", "member-meta");
-      meta.append(button(member.user.name, "member-label member-name", () => openProfile(member.user.id)), node("span", "member-role", member.role));
-      row.append(avatar(member.user.name, member.user.id, "mini", member.user.avatar), meta);
+      meta.append(button(member.user.name, "member-label member-name", () => openProfile(member.user.id)), node("span", "member-role", member.timeout ? `${member.role} · timed out` : member.role));
+      row.append(avatarWithStatus(member.user.name, member.user.id, "mini", member.user.avatar), meta);
       if (member.user.id !== home.user.id) {
         row.append(button(`Message ${member.user.name}`, "small-icon", () => openDirect(member.user.handle), "chat"));
         if (member.role !== "owner" && (space.role === "owner" || (space.role === "moderator" && member.role === "member"))) {
@@ -829,7 +932,7 @@ async function renderDetails(thread) {
       }
       roster.append(row);
     }
-    $("details-content").append(roster);
+    $("details-content").prepend(roster);
   } catch (error) {
     if (block.isConnected) block.append(node("p", "form-error", error.message));
   }
@@ -975,6 +1078,19 @@ function manageMember(space, member) {
     }, "They will lose access to this community. Existing invitation codes will also expire.",
     [button("Cancel", "secondary", () => manageMember(space, member))]);
   }));
+  const back = () => manageMember(space, member);
+  actions.prepend(
+    button("Ban", "secondary danger", () => formDialog(`Ban ${member.user.name}?`, [], "Ban", async () => {
+      await api(`${route}/ban`, "POST", {});
+      await finish();
+    }, "They lose access now and cannot rejoin with an invitation until a moderator lifts the ban.", [button("Cancel", "secondary", back)])),
+    button(member.timeout ? "Change timeout" : "Timeout", "secondary", () => formDialog(`Timeout ${member.user.name}`, [
+      { name: "minutes", label: "Duration", options: [["5", "5 minutes"], ["60", "1 hour"], ["1440", "1 day"], ["10080", "7 days"], ["0", "Lift timeout"]] },
+    ], "Apply", async values => {
+      await api(`${route}/timeout`, "POST", { minutes: Number(values.minutes) });
+      await finish();
+    }, "They can read but not post in this community's rooms until it ends.", [button("Cancel", "secondary", back)])),
+  );
   form.append(error, actions);
   form.addEventListener("submit", async e => {
     e.preventDefault();
@@ -989,12 +1105,15 @@ function showSearch() {
   const thread = current;
   if (!thread) return;
   const form = node("form");
-  const label = node("label", "", "Search this conversation");
+  const label = node("label", "", "Search");
+  const scope = node("select");
+  scope.setAttribute("aria-label", "Search where");
+  for (const [value, name] of [["here", "This conversation"], ["all", "All conversations"]]) scope.append(Object.assign(node("option", "", name), { value }));
   const query = node("input");
   query.maxLength = 120;
   query.required = true;
   query.type = "search";
-  label.append(query);
+  label.append(scope, query);
   const submit = node("button", "primary", "Search");
   submit.type = "submit";
   const results = node("div", "search-results");
@@ -1005,19 +1124,26 @@ function showSearch() {
     if (!query.value.trim()) return;
     submit.disabled = true;
     try {
-      const matches = await api(`/rooms/${thread.room.id}/search?q=${encodeURIComponent(query.value.trim())}`);
+      const everywhere = scope.value === "all";
+      const found = await api(everywhere ? `/search?q=${encodeURIComponent(query.value.trim())}` : `/rooms/${thread.room.id}/search?q=${encodeURIComponent(query.value.trim())}`);
+      // Encrypted messages are searched here, in the messages already loaded, because the server cannot read them.
+      const needle = query.value.trim().toLowerCase();
+      const local = directPeer(thread.room) && !everywhere ? [...thread.items.values()].filter(item => item.content?.toLowerCase().includes(needle) && !found.some(match => match.id === item.id)) : [];
+      const matches = [...found, ...local].sort((a, b) => b.id - a.id);
       results.replaceChildren();
       if (!matches.length) results.append(node("p", "dialog-description", "No matching messages."));
       for (const match of matches) {
         const element = button("", "search-result", () => {
           $("dialog").close();
+          if (match.room_id !== thread.room.id) { openRoom(match.room_id).then(() => { if (current?.room.id === match.room_id) jumpTo(match.id); }); return; }
           if (current !== thread) return;
           if (!thread.items.has(match.id)) {
             formDialog("Message", [], "Close", async () => {},
               `${match.user.name} · ${dateFormat.format(new Date(match.created * 1000))}\n${match.content}`);
           } else jumpTo(match.id);
         });
-        element.append(node("strong", "", `${match.user.name} · ${dateFormat.format(new Date(match.created * 1000))}`),
+        const where = everywhere ? `${roomById(match.room_id)?.name || "Conversation"} · ` : "";
+        element.append(node("strong", "", `${where}${match.user.name} · ${dateFormat.format(new Date(match.created * 1000))}`),
           node("span", "", (match.content || match.file?.name || "").slice(0, 170)));
         results.append(element);
       }
@@ -1049,6 +1175,8 @@ $("join-button").addEventListener("click", joinCommunity);
 $("create-button").addEventListener("click", createCommunity);
 $("room-button").addEventListener("click", createRoom);
 $("direct-button").addEventListener("click", directMessage);
+$("group-button").addEventListener("click", newGroup);
+$("call-button").addEventListener("click", () => joinVoice(false));
 $("nav-toggle").addEventListener("click", () => setSidebar(!$("sidebar").classList.contains("open")));
 $("details-button").addEventListener("click", () => setDetails(!detailsOpen));
 $("close-details").addEventListener("click", () => setDetails(false));
@@ -1087,6 +1215,7 @@ $("compose-text").addEventListener("input", () => {
   if (current.context?.type !== "edit") {
     const previous = drafts.get(current.room.id);
     drafts.set(current.room.id, { ...previous, content: $("compose-text").value });
+    scheduleDraft(current.room, $("compose-text").value);
   }
 });
 $("compose-text").addEventListener("keydown", event => {
@@ -1102,7 +1231,11 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("online", () => { if (current) sync(current); wakeOutbox(); });
-setInterval(() => { if (home && !document.hidden) refreshHome().catch(() => {}); }, 8000);
+let hiddenTicks = 0;
+// Hidden windows still poll (every 4th tick) so notifications and presence keep working.
+setInterval(() => { if (home && (!document.hidden || ++hiddenTicks % 4 === 0)) refreshHome().catch(() => {}); }, 8000);
 initExperience();
 initVoice();
+initChat();
+initPresence();
 launch();

@@ -7,8 +7,103 @@ const streamQuality = {
   ultra: { width:3840, height:2160, fps:60, bitrate:30_000_000 },
 };
 const mediaSlots = ["mic", "camera", "screen", "screen_audio"];
+const qualityOrder = ["hd", "full", "quad", "ultra"];
+const speakingLevel = 0.045;
 let voiceCall = null;
+let voiceAudioContext = null;
+let voiceSettings = readVoiceSettings();
+let voiceVolumes = readVoiceVolumes();
 const voiceTiles = new Map();
+
+function readVoiceSettings() {
+  const settings = { mic:"", speaker:"", ptt:false, pttKey:"", pttLabel:"" };
+  try {
+    const saved = JSON.parse(localStorage.getItem("cyrus.voice.settings"));
+    for (const key of ["mic", "speaker", "pttKey", "pttLabel"]) if (typeof saved?.[key] === "string") settings[key] = saved[key].slice(0, 200);
+    settings.ptt = saved?.ptt === true && Boolean(settings.pttKey);
+  } catch {}
+  return settings;
+}
+
+function saveVoiceSettings(changes) {
+  voiceSettings = { ...voiceSettings, ...changes };
+  if (!voiceSettings.pttKey) voiceSettings.ptt = false;
+  try { localStorage.setItem("cyrus.voice.settings", JSON.stringify(voiceSettings)); } catch {}
+}
+
+function readVoiceVolumes() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("cyrus.voice.volumes"));
+    return saved && typeof saved === "object" ? saved : {};
+  } catch { return {}; }
+}
+
+function volumeFor(user) {
+  const value = Number(voiceVolumes[user]);
+  return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 100;
+}
+
+function applyPeerAudio(peer) {
+  for (const element of Object.values(peer.audio)) {
+    element.volume = volumeFor(peer.member.user.id) / 100;
+    if (voiceSettings.speaker && element.setSinkId) element.setSinkId(voiceSettings.speaker).catch(() => saveVoiceSettings({ speaker:"" }));
+  }
+}
+
+function audioContext() {
+  voiceAudioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+  if (voiceAudioContext.state === "suspended") voiceAudioContext.resume().catch(() => {});
+  return voiceAudioContext;
+}
+
+function makeMeter(stream) {
+  try {
+    const context = audioContext();
+    const source = context.createMediaStreamSource(stream);
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    return { source, analyser, data:new Uint8Array(analyser.fftSize), until:0 };
+  } catch { return null; }
+}
+
+function stopMeter(meter) {
+  try { meter?.source.disconnect(); } catch {}
+}
+
+function isSpeaking(meter, now) {
+  if (!meter) return false;
+  meter.analyser.getByteTimeDomainData(meter.data);
+  let peak = 0;
+  for (const sample of meter.data) peak = Math.max(peak, Math.abs(sample - 128));
+  if (peak / 128 > speakingLevel) meter.until = now + 350;
+  return now < meter.until;
+}
+
+function paintSpeaking() {
+  const call = voiceCall;
+  if (!call || !call.id) return;
+  const now = performance.now();
+  voiceTiles.get("local:camera")?.container.classList.toggle("speaking", Boolean(call.tracks.mic?.enabled) && isSpeaking(call.meter, now));
+  for (const peer of call.peers.values()) {
+    voiceTiles.get(`${peer.member.id}:camera`)?.container.classList.toggle("speaking", !peer.member.media.deaf && isSpeaking(peer.meter, now));
+  }
+}
+
+function setPushToTalk(call, down) {
+  if (call.pttDown === down) return;
+  call.pttDown = down;
+  applyVoiceAudio(call);
+  paintVoice();
+}
+
+function pttChanged() {
+  const call = voiceCall;
+  if (!call) return;
+  call.pttDown = false;
+  applyVoiceAudio(call);
+  publishVoice(call);
+}
 
 function voiceControls() {
   $("voice-join-mic").addEventListener("click", () => joinVoice(false));
@@ -33,6 +128,8 @@ function voiceControls() {
     }
     paintVoice();
   });
+  $("voice-settings").addEventListener("click", showVoiceSettings);
+  $("voice-join-settings").addEventListener("click", showVoiceSettings);
   $("voice-quality").addEventListener("change", () => {
     try { localStorage.setItem("cyrus.voice.quality", $("voice-quality").value); } catch {}
   });
@@ -45,11 +142,92 @@ function initVoice() {
     if (Object.hasOwn(streamQuality, saved)) $("voice-quality").value = saved;
   } catch {}
   window.addEventListener("pagehide", () => leaveVoice());
+  const editable = target => target instanceof Element && target.closest("input, textarea, select, [contenteditable='true']");
+  document.addEventListener("keydown", event => {
+    const call = voiceCall;
+    if (!call || !voiceSettings.ptt || event.code !== voiceSettings.pttKey || event.repeat || editable(event.target) || $("dialog").open) return;
+    setPushToTalk(call, true);
+  });
+  document.addEventListener("keyup", event => {
+    if (voiceCall && event.code === voiceSettings.pttKey) setPushToTalk(voiceCall, false);
+  });
+  window.addEventListener("blur", () => { if (voiceCall) setPushToTalk(voiceCall, false); });
+  setInterval(paintSpeaking, 100);
+  setInterval(paintShareStats, 2000);
+}
+
+// H.264 is the codec graphics cards encode, so prefer it when this device reports hardware support.
+// Software H.264 is no cheaper than VP8, so without it the browser's default order stays.
+let hardwareH264 = null;
+
+function hasHardwareH264() {
+  hardwareH264 ??= (async () => {
+    try {
+      const info = await navigator.mediaCapabilities.encodingInfo({
+        type: "webrtc",
+        video: { contentType: "video/H264;profile-level-id=42e01f;packetization-mode=1", width: 1920, height: 1080, bitrate: 9_000_000, framerate: 60 },
+      });
+      return Boolean(info.supported && info.powerEfficient);
+    } catch { return false; }
+  })();
+  return hardwareH264;
+}
+
+async function preferVideoCodecs(pc) {
+  if (!window.RTCRtpReceiver?.getCapabilities || !(await hasHardwareH264())) return;
+  const codecs = RTCRtpReceiver.getCapabilities("video")?.codecs ?? [];
+  const h264 = codecs.filter(codec => codec.mimeType === "video/H264");
+  if (!h264.length) return;
+  const order = [...h264, ...codecs.filter(codec => codec.mimeType !== "video/H264")];
+  for (const lane of pc.getTransceivers()) {
+    if (lane.receiver.track.kind !== "video") continue;
+    try { lane.setCodecPreferences(order); } catch { /* The default order still works. */ }
+  }
+}
+
+// Reads what the browser really does with the shared screen: codec, encoder type and what limits quality.
+async function shareStats(call) {
+  const screen = mediaSlots.indexOf("screen");
+  let summary = null;
+  for (const peer of call.peers.values()) {
+    const lane = peer.pc.getTransceivers()[screen];
+    if (!lane?.sender.track) continue;
+    const report = await peer.pc.getStats(lane.sender.track).catch(() => null);
+    if (!report) continue;
+    for (const entry of report.values()) {
+      if (entry.type !== "outbound-rtp" || !entry.frameWidth) continue;
+      const hardware = entry.powerEfficientEncoder ?? !/openh264|libvpx|libaom|dav1d|simulcast/i.test(entry.encoderImplementation || "software");
+      const limit = entry.qualityLimitationReason && entry.qualityLimitationReason !== "none" ? entry.qualityLimitationReason : "";
+      const codec = (report.get(entry.codecId)?.mimeType || "video").replace("video/", "");
+      const next = { width: entry.frameWidth, height: entry.frameHeight, fps: Math.round(entry.framesPerSecond || 0), codec, hardware, limit };
+      // Report the viewer who costs the most: a CPU limit first, then a network limit.
+      const weight = { cpu: 2, bandwidth: 1, "": 0 }[limit] ?? 0;
+      if (!summary || weight > summary.weight) summary = { ...next, weight };
+    }
+  }
+  return summary;
+}
+
+let sharePolling = false;
+
+async function paintShareStats() {
+  const line = $("voice-stats");
+  const call = voiceCall;
+  if (!call?.tracks.screen) { line.textContent = ""; return; }
+  if (sharePolling) return;
+  sharePolling = true;
+  try {
+    const stats = await shareStats(call);
+    if (voiceCall !== call) return;
+    if (!stats) { line.textContent = ""; return; }
+    const reason = { cpu: " · CPU is limiting quality, lower the stream quality", bandwidth: " · network is limiting quality" }[stats.limit] ?? "";
+    line.textContent = `Your screen: ${stats.width}×${stats.height} · ${stats.fps} fps · ${stats.codec} · ${stats.hardware ? "graphics card encoder" : "CPU encoder"}${reason}`;
+  } finally { sharePolling = false; }
 }
 
 function joinVoice(muted) {
   const room = current?.room;
-  if (!room?.voice || voiceCall?.room.id === room.id) return;
+  if (!room || !(room.voice || room.space_id === null) || voiceCall?.room.id === room.id) return;
   if (!window.isSecureContext || !window.RTCPeerConnection || !navigator.mediaDevices) {
     toast("Open Cyrus on localhost or HTTPS in a browser with WebRTC support.");
     return;
@@ -57,7 +235,7 @@ function joinVoice(muted) {
   leaveVoice();
   const call = {
     room, socket:null, id:null, peers:new Map(), tracks:{}, selected:"full", state:"Connecting",
-    muted, deaf:false, notice:"", micPending:false, cameraPending:false, sharePending:false,
+    muted, deaf:false, pttDown:false, meter:null, notice:"", micPending:false, cameraPending:false, sharePending:false,
     audioBlocked:false, retries:0, retryTimer:null, iceServers:[], capacity:4,
   };
   voiceCall = call;
@@ -89,14 +267,17 @@ function openVoiceSocket(call) {
       call.retries = 0;
       for (const member of data.peers) createVoicePeer(call, member);
       publishVoice(call);
+      refreshHome().catch(() => {});
     } else if (data.type === "joined" && call.id) {
       createVoicePeer(call, data.peer);
       publishVoice(call);
+      refreshHome().catch(() => {});
     } else if (data.type === "state") {
       const peer = call.peers.get(data.peer.id);
       if (peer) peer.member = data.peer;
     } else if (data.type === "left") {
       dropVoicePeer(call, data.id);
+      refreshHome().catch(() => {});
     } else if (data.type === "signal") {
       const peer = call.peers.get(data.from);
       if (peer) enqueueVoice(call, peer, () => readRtc(call, peer, data.data));
@@ -125,6 +306,8 @@ function leaveVoice(notice) {
   call.socket?.close();
   dropAllVoicePeers(call);
   for (const track of Object.values(call.tracks)) track?.stop();
+  stopMeter(call.meter);
+  setTimeout(() => refreshHome().catch(() => {}), 700);
   if (notice) toast(notice);
   paintVoice();
 }
@@ -138,6 +321,7 @@ function dropVoicePeer(call, id) {
   if (!peer) return;
   call.peers.delete(id);
   clearTimeout(peer.recovery);
+  stopMeter(peer.meter);
   peer.pc.close();
   for (const element of Object.values(peer.audio)) {
     element.srcObject = null;
@@ -153,6 +337,7 @@ function createVoicePeer(call, member) {
   const peer = {
     member, pc, offerer:call.id < member.id, work:Promise.resolve(), pendingIce:[],
     audio:{}, received:{}, recovery:null, attemptedRestart:false, problem:false,
+    meter:null, viewerCap:null, viewQuality:"auto",
   };
   call.peers.set(member.id, peer);
   pc.onicecandidate = event => {
@@ -171,7 +356,9 @@ function createVoicePeer(call, member) {
       element.muted = call.deaf;
       element.srcObject = stream;
       $("voice-audio").append(element);
+      applyPeerAudio(peer);
       playVoiceAudio(call, element);
+      if (slot === "mic") { stopMeter(peer.meter); peer.meter = makeMeter(stream); }
     } else {
       event.track.onunmute = paintVoice;
     }
@@ -198,6 +385,7 @@ function createVoicePeer(call, member) {
     for (const slot of mediaSlots) {
       pc.addTransceiver(slot === "mic" || slot === "screen_audio" ? "audio" : "video", { direction:"sendrecv" });
     }
+    await preferVideoCodecs(pc);
     await replaceVoiceTracks(call, peer);
     await offerVoice(call, peer);
   });
@@ -246,6 +434,7 @@ async function readRtc(call, peer, data) {
     const lanes = pc.getTransceivers();
     if (lanes.length !== mediaSlots.length) throw new Error("Unexpected media layout");
     for (const lane of lanes) lane.direction = "sendrecv";
+    await preferVideoCodecs(pc);
     await replaceVoiceTracks(call, peer);
     await pc.setLocalDescription(await pc.createAnswer());
     relay(call, peer, { kind:"answer", sdp:pc.localDescription.sdp });
@@ -254,6 +443,9 @@ async function readRtc(call, peer, data) {
   } else if (data.kind === "answer" && peer.offerer && pc.signalingState === "have-local-offer") {
     await pc.setRemoteDescription({ type:"answer", sdp:data.sdp });
     await flushVoiceIce(peer);
+    await tuneVoiceSenders(call, peer);
+  } else if (data.kind === "quality") {
+    peer.viewerCap = Object.hasOwn(streamQuality, data.level) ? data.level : null;
     await tuneVoiceSenders(call, peer);
   } else if (data.kind === "restart" && peer.offerer && pc.connectionState !== "connected") {
     await offerVoice(call, peer, true);
@@ -267,7 +459,8 @@ async function flushVoiceIce(peer) {
 }
 
 async function tuneVoiceSenders(call, peer) {
-  const quality = streamQuality[call.selected];
+  const capped = peer.viewerCap && qualityOrder.indexOf(peer.viewerCap) < qualityOrder.indexOf(call.selected);
+  const quality = streamQuality[capped ? peer.viewerCap : call.selected];
   const caps = [
     { maxBitrate:96_000 }, { maxBitrate:4_000_000, maxFramerate:30 },
     { maxBitrate:quality.bitrate, maxFramerate:quality.fps }, { maxBitrate:160_000 },
@@ -277,7 +470,11 @@ async function tuneVoiceSenders(call, peer) {
     const parameters = lane.sender.getParameters();
     if (!parameters.encodings?.length) return;
     Object.assign(parameters.encodings[0], caps[index]);
-    if (mediaSlots[index] === "screen") parameters.degradationPreference = "maintain-resolution";
+    if (mediaSlots[index] === "screen") {
+      const height = call.tracks.screen?.getSettings().height;
+      parameters.encodings[0].scaleResolutionDownBy = height && height > quality.height ? height / quality.height : 1;
+      parameters.degradationPreference = "maintain-resolution";
+    }
     await lane.sender.setParameters(parameters).catch(() => {});
   }));
 }
@@ -294,7 +491,7 @@ function publishVoice(call) {
   if (voiceCall !== call) return;
   sendVoice(call, {
     type:"media",
-    media:{ mic:Boolean(call.tracks.mic?.enabled), camera:Boolean(call.tracks.camera),
+    media:{ mic:Boolean(call.tracks.mic) && !call.muted && !call.deaf, camera:Boolean(call.tracks.camera),
       screen:Boolean(call.tracks.screen), screen_audio:Boolean(call.tracks.screen_audio), deaf:call.deaf },
   });
   paintVoice();
@@ -306,7 +503,7 @@ function refreshVoiceTracks(call) {
 }
 
 function applyVoiceAudio(call) {
-  if (call.tracks.mic) call.tracks.mic.enabled = !call.muted && !call.deaf;
+  if (call.tracks.mic) call.tracks.mic.enabled = !call.muted && !call.deaf && (!voiceSettings.ptt || call.pttDown);
   for (const peer of call.peers.values()) {
     for (const audio of Object.values(peer.audio)) {
       audio.muted = call.deaf;
@@ -315,18 +512,27 @@ function applyVoiceAudio(call) {
   }
 }
 
-async function requestMic(call) {
+async function requestMic(call, keepMuted = false) {
   if (call.micPending) return;
   call.micPending = true;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:{ideal:1} },
-    });
+    const audio = { echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:{ideal:1} };
+    if (voiceSettings.mic) audio.deviceId = { exact:voiceSettings.mic };
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio }); }
+    catch (error) {
+      if (!audio.deviceId || error.name !== "OverconstrainedError") throw error;
+      saveVoiceSettings({ mic:"" });
+      delete audio.deviceId;
+      stream = await navigator.mediaDevices.getUserMedia({ audio });
+    }
     if (voiceCall !== call) { stream.getTracks().forEach(track => track.stop()); return; }
     const track = stream.getAudioTracks()[0];
     if (!track) throw new Error("No microphone");
     call.tracks.mic = track;
-    call.muted = false;
+    call.muted = keepMuted;
+    stopMeter(call.meter);
+    call.meter = makeMeter(new MediaStream([track]));
     call.notice = "";
     track.contentHint = "speech";
     track.addEventListener("ended", () => {
@@ -341,6 +547,14 @@ async function requestMic(call) {
     call.muted = true;
     call.notice = "Microphone unavailable. You can listen, or try unmuting again.";
   } finally { call.micPending = false; paintVoice(); }
+}
+
+function restartMic(call) {
+  const old = call.tracks.mic;
+  if (!old) return;
+  delete call.tracks.mic;
+  old.stop();
+  requestMic(call, call.muted);
 }
 
 function toggleMic() {
@@ -442,9 +656,33 @@ function createVoiceTile(key) {
     operation?.catch(() => {});
   }, "fullscreen");
   footer.append(title, caption, fullscreen);
-  container.append(viewport, footer);
+  const tools = node("div", "voice-tile-tools");
+  const volume = node("input", "voice-volume");
+  volume.type = "range";
+  volume.min = "0";
+  volume.max = "100";
+  const quality = node("select", "voice-view-quality");
+  for (const [value, label] of [["auto", "Quality: Auto"], ["hd", "720p · 30 fps"], ["full", "1080p · 60 fps"], ["quad", "1440p · 60 fps"], ["ultra", "4K · 60 fps"]]) {
+    const option = node("option", "", label);
+    option.value = value;
+    quality.append(option);
+  }
+  tools.append(icon("speaker"), volume, quality);
+  container.append(viewport, footer, tools);
   container.dataset.voiceTile = key;
-  return { container, video, placeholder, title, caption, fullscreen, source:null };
+  const tile = { container, video, placeholder, title, caption, fullscreen, tools, volume, quality, source:null, peer:null, userId:null };
+  volume.addEventListener("input", () => {
+    voiceVolumes[tile.userId] = Number(volume.value);
+    try { localStorage.setItem("cyrus.voice.volumes", JSON.stringify(voiceVolumes)); } catch {}
+    volume.title = `${volume.value}%`;
+    for (const peer of voiceCall?.peers.values() ?? []) if (peer.member.user.id === tile.userId) applyPeerAudio(peer);
+  });
+  quality.addEventListener("change", () => {
+    if (!tile.peer || !voiceCall) return;
+    tile.peer.viewQuality = quality.value;
+    relay(voiceCall, tile.peer, { kind:"quality", level:quality.value });
+  });
+  return tile;
 }
 
 function paintVoiceTile(info) {
@@ -455,6 +693,20 @@ function paintVoiceTile(info) {
   tile.title.textContent = info.title;
   tile.caption.textContent = info.caption;
   tile.fullscreen.hidden = !info.screen;
+  tile.peer = info.peer || null;
+  tile.userId = info.user.id;
+  tile.volume.hidden = !info.peer || info.screen;
+  tile.quality.hidden = !info.peer || !info.screen;
+  tile.tools.hidden = tile.volume.hidden && tile.quality.hidden;
+  if (!tile.volume.hidden) {
+    if (document.activeElement !== tile.volume) tile.volume.value = String(volumeFor(info.user.id));
+    tile.volume.title = `${tile.volume.value}%`;
+    tile.volume.setAttribute("aria-label", `Volume for ${info.user.name}`);
+  }
+  if (!tile.quality.hidden) {
+    if (document.activeElement !== tile.quality) tile.quality.value = info.peer.viewQuality;
+    tile.quality.setAttribute("aria-label", `Stream quality for ${info.user.name}`);
+  }
   tile.video.hidden = !info.stream;
   tile.placeholder.hidden = Boolean(info.stream);
   if (!info.stream) {
@@ -487,12 +739,20 @@ function paintVoice() {
   $("voice-dock").hidden = !call;
   $("voice-dock-label").textContent = call ? `${call.room.name} · ${call.state}` : "";
   const room = current?.room;
-  if (!room?.voice) { clearVoiceTiles(); return; }
-  const attached = call?.room.id === room.id;
+  // Voice rooms always show the stage; a direct or group chat shows it only while a call is live.
+  const direct = Boolean(room) && room.space_id === null;
+  const attached = Boolean(room) && call?.room.id === room.id;
+  const others = direct ? (room.voice_users || []).filter(person => person.id !== home?.user.id) : [];
+  const stage = Boolean(room) && (room.voice || (direct && (attached || room.voice_users?.length > 0)));
+  $("voice-stage").hidden = !stage;
+  $("voice-stage").classList.toggle("compact", direct);
+  $("call-button").hidden = !direct;
+  $("call-button").disabled = attached;
+  if (!stage) { clearVoiceTiles(); return; }
   $("voice-join").hidden = attached;
   $("voice-session").hidden = !attached;
-  $("voice-room-title").textContent = room.name;
-  $("voice-room-topic").textContent = room.topic || "Talk with people in this room or share your screen.";
+  $("voice-room-title").textContent = direct ? (others.length ? `${others.map(person => person.name).join(", ")} ${others.length > 1 ? "are" : "is"} in a call` : `Call ${room.name}`) : room.name;
+  $("voice-room-topic").textContent = direct ? "Join to talk or share your screen." : room.topic || "Talk with people in this room or share your screen.";
   const tiles = $("voice-tiles");
   if (!attached || !home) {
     clearVoiceTiles();
@@ -513,7 +773,7 @@ function paintVoice() {
     if (!peer.member.media.screen) continue;
     const {user,media} = peer.member;
     show({key:`${peer.member.id}:screen`,title:`${user.name}’s stream`,user,screen:true,
-      stream:peer.received.screen || null, caption:media.screen_audio ? "Live · source audio" : "Live"});
+      stream:peer.received.screen || null, peer, caption:media.screen_audio ? "Live · source audio" : "Live"});
   }
   if (call.tracks.screen) {
     const screen = call.tracks.screen;
@@ -527,17 +787,17 @@ function paintVoice() {
     call.localCamera = new MediaStream([call.tracks.camera]);
   }
   show({key:"local:camera",title:home.user.name,user:home.user,screen:false,stream:call.tracks.camera ? call.localCamera : null,
-    caption:call.deaf ? "Deafened · You" : call.tracks.mic?.enabled ? "You" : "Muted · You"});
+    caption:call.deaf ? "Deafened · You" : !call.tracks.mic || call.muted ? "Muted · You" : voiceSettings.ptt ? (call.pttDown ? "Talking · You" : "Push to talk · You") : "You"});
   for (const peer of call.peers.values()) {
     const {user,media} = peer.member;
     const state = peer.pc.connectionState;
-    show({key:`${peer.member.id}:camera`,title:user.name,user,screen:false,stream:media.camera ? peer.received.camera || null : null,
-      state, caption:peer.problem ? "Connection failed · try rejoining" : state !== "connected" ? "Connecting" : media.deaf ? "Deafened" : media.mic ? "Voice" : "Muted"});
+    show({key:`${peer.member.id}:camera`,title:user.name,user,screen:false,peer,stream:media.camera ? peer.received.camera || null : null,
+      state, caption:peer.problem ? (call.iceServers.some(server => server.urls.some(url => /^turns?:/.test(url))) ? "Connection failed · try rejoining" : "Connection failed · this server has no TURN relay") : state !== "connected" ? "Connecting" : media.deaf ? "Deafened" : media.mic ? "Voice" : "Muted"});
   }
   for (const [key,tile] of voiceTiles) {
     if (!keys.has(key)) { tile.video.srcObject = null; tile.container.remove(); voiceTiles.delete(key); }
   }
-  const mic = Boolean(call.tracks.mic?.enabled);
+  const mic = Boolean(call.tracks.mic) && !call.muted && !call.deaf;
   voiceControl("voice-mute", mic ? "Mute microphone" : "Unmute microphone", !mic, mic ? "mic" : "mic_off");
   voiceControl("voice-deafen", call.deaf ? "Undeafen" : "Deafen", call.deaf);
   voiceControl("voice-camera", call.tracks.camera ? "Turn off camera" : "Turn on camera", Boolean(call.tracks.camera));
@@ -547,11 +807,82 @@ function paintVoice() {
   $("voice-share").disabled = call.sharePending || !call.id;
   $("voice-share").setAttribute("aria-pressed", String(Boolean(call.tracks.screen)));
   $("voice-share-label").textContent = call.tracks.screen ? "Stop sharing" : "Share screen";
-  $("voice-notice").textContent = call.notice;
+  $("voice-notice").textContent = call.notice || (voiceSettings.ptt ? `Push to talk: hold ${voiceSettings.pttLabel}` : "");
 }
 
 function clearVoiceTiles() {
   for (const tile of voiceTiles.values()) tile.video.srcObject = null;
   voiceTiles.clear();
   $("voice-tiles").replaceChildren();
+}
+
+
+async function showVoiceSettings() {
+  let devices = [];
+  try { devices = await navigator.mediaDevices.enumerateDevices(); } catch {}
+  const picker = (label, kind, current, fallback, change) => {
+    const field = node("label", "", label);
+    const select = node("select");
+    const base = node("option", "", "System default");
+    base.value = "";
+    select.append(base);
+    devices.filter(device => device.kind === kind && device.deviceId && device.deviceId !== "default").forEach((device, index) => {
+      const option = node("option", "", device.label || `${fallback} ${index + 1}`);
+      option.value = device.deviceId;
+      select.append(option);
+    });
+    select.value = [...select.options].some(option => option.value === current) ? current : "";
+    select.addEventListener("change", () => change(select.value));
+    field.append(select);
+    return field;
+  };
+  const content = node("div", "voice-settings");
+  content.append(picker("Microphone", "audioinput", voiceSettings.mic, "Microphone", value => {
+    saveVoiceSettings({ mic:value });
+    if (voiceCall) restartMic(voiceCall);
+  }));
+  if ("setSinkId" in HTMLMediaElement.prototype) {
+    content.append(picker("Speaker", "audiooutput", voiceSettings.speaker, "Speaker", value => {
+      saveVoiceSettings({ speaker:value });
+      for (const peer of voiceCall?.peers.values() ?? []) applyPeerAudio(peer);
+    }));
+  } else {
+    content.append(node("p", "dialog-description", "This device always plays voice through its system output."));
+  }
+  const group = node("div", "ptt-setting");
+  const toggle = node("label", "ptt-toggle");
+  const box = node("input");
+  box.type = "checkbox";
+  box.checked = voiceSettings.ptt;
+  toggle.append(box, node("span", "", "Push to talk"));
+  const key = node("button", "secondary");
+  key.type = "button";
+  const paintKey = () => { key.textContent = voiceSettings.pttKey ? `Key: ${voiceSettings.pttLabel}` : "Set key"; };
+  const capture = () => {
+    key.textContent = "Press a key…";
+    const listen = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      document.removeEventListener("keydown", listen, true);
+      if (event.code !== "Escape") {
+        const label = event.code === "Space" ? "Space" : event.key.length === 1 ? event.key.toUpperCase() : event.key;
+        saveVoiceSettings({ pttKey:event.code, pttLabel:label });
+        box.checked = true;
+        saveVoiceSettings({ ptt:true });
+        pttChanged();
+      }
+      paintKey();
+    };
+    document.addEventListener("keydown", listen, true);
+  };
+  box.addEventListener("change", () => {
+    if (box.checked && !voiceSettings.pttKey) { box.checked = false; capture(); return; }
+    saveVoiceSettings({ ptt:box.checked });
+    pttChanged();
+  });
+  key.addEventListener("click", capture);
+  paintKey();
+  group.append(toggle, key);
+  content.append(group, node("p", "dialog-description", "Push to talk works while the Cyrus window is focused. Hold the key to speak; your microphone stays silent otherwise."));
+  dialog("Voice settings", [content]);
 }
