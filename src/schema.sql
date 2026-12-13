@@ -161,3 +161,8 @@ CREATE TABLE IF NOT EXISTS link_previews (
     site TEXT NOT NULL DEFAULT '',
     fetched INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_phones (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    hash TEXT UNIQUE NOT NULL,
+    discoverable INTEGER NOT NULL DEFAULT 1
+);

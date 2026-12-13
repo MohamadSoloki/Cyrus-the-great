@@ -362,6 +362,63 @@ pub fn set_presence(db: &Connection, user: i64, status: &str, note: &str) -> Res
     Ok(())
 }
 
+/// Turn "+98 912-123 4567" into "+989121234567". Numbers must be international: plus sign, 8 to 15 digits, no leading zero.
+pub fn normalize_phone(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    let digits: String = trimmed.chars().filter(|c| !matches!(c, ' ' | '-' | '(' | ')' | '.')).collect();
+    let body = digits.strip_prefix('+')?;
+    ((8..=15).contains(&body.len()) && body.bytes().all(|b| b.is_ascii_digit()) && !body.starts_with('0'))
+        .then(|| format!("+{body}"))
+}
+
+/// Link `user` to a phone number so contacts can find them; `None` removes it. Numbers are stored hashed.
+/// shortcut: numbers are not verified by SMS, so the first account to claim one keeps it; add a code check before a public launch.
+pub fn set_phone(db: &Connection, user: i64, phone: Option<&str>, discoverable: bool) -> Result<()> {
+    let Some(phone) = phone else {
+        db.execute("DELETE FROM user_phones WHERE user_id=?", [user])?;
+        return Ok(());
+    };
+    let phone = normalize_phone(phone).ok_or(Error::bad("Enter the number with its country code, like +98 912 123 4567."))?;
+    let taken: Option<i64> = db
+        .query_row("SELECT user_id FROM user_phones WHERE hash=?", [digest(&phone)], |r| r.get(0))
+        .optional()?;
+    if taken.is_some_and(|owner| owner != user) {
+        return Err(Error::conflict("That number is already linked to another account."));
+    }
+    db.execute(
+        "INSERT INTO user_phones(user_id,hash,discoverable) VALUES (?,?,?)
+         ON CONFLICT(user_id) DO UPDATE SET hash=excluded.hash,discoverable=excluded.discoverable",
+        params![user, digest(&phone), discoverable],
+    )?;
+    Ok(())
+}
+
+/// Whether `user` has a number and lets people find them by it.
+pub fn phone_state(db: &Connection, user: i64) -> Result<(bool, bool)> {
+    Ok(db
+        .query_row("SELECT 1,discoverable FROM user_phones WHERE user_id=?", [user], |r| Ok((true, r.get(1)?)))
+        .optional()?
+        .unwrap_or((false, false)))
+}
+
+/// Which of these numbers belong to people who can be found? Never returns `user` themselves.
+pub fn match_phones(db: &Connection, user: i64, numbers: &[String]) -> Result<Vec<(String, User)>> {
+    let mut statement = db.prepare(
+        "SELECT u.id,u.handle,u.name,u.avatar FROM user_phones p JOIN public_users u ON u.id=p.user_id
+         WHERE p.hash=? AND p.discoverable=1 AND p.user_id!=?",
+    )?;
+    let mut found = Vec::new();
+    for number in numbers.iter().filter_map(|n| normalize_phone(n)) {
+        if found.iter().any(|(seen, _): &(String, User)| *seen == number) {
+            continue;
+        }
+        if let Some(person) = statement.query_row(params![digest(&number), user], User::from_row).optional()? {
+            found.push((number, person));
+        }
+    }
+    Ok(found)
+}
+
 /// A direct-message encryption key is an uncompressed P-256 point, base64 encoded.
 fn valid_public_key(key: &str) -> bool {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -1239,6 +1296,30 @@ mod tests {
         assert_eq!(presence_prefs(&db, &[2]).unwrap()[&2], ("dnd".into(), "busy".into()));
         assert!(set_presence(&db, 2, "away", "").is_err());
         assert!(set_presence(&db, 2, "idle", &"x".repeat(81)).is_err());
+    }
+
+    #[test]
+    fn phone_numbers_are_normalized_hashed_and_matched() {
+        assert_eq!(normalize_phone(" +98 (912) 123-4567 ").as_deref(), Some("+989121234567"));
+        for bad in ["09121234567", "+0912123456", "+12345", "+9891212345678901", "+98abc1234567", "", "98912123456"] {
+            assert!(normalize_phone(bad).is_none(), "{bad}");
+        }
+        let db = fresh();
+        set_phone(&db, 1, Some("+98 912 123 4567"), true).unwrap();
+        assert!(set_phone(&db, 2, Some("+989121234567"), true).is_err(), "numbers belong to one account");
+        assert!(set_phone(&db, 2, Some("0912"), true).is_err());
+        set_phone(&db, 3, Some("+4915112345678"), false).unwrap();
+        let stored: String = db.query_row("SELECT hash FROM user_phones WHERE user_id=1", [], |r| r.get(0)).unwrap();
+        assert!(!stored.contains("912"), "only a hash is stored");
+        let asked = ["+989121234567".to_string(), "+98 912-123-4567".into(), "+4915112345678".into(), "+19995550100".into(), "garbage".into()];
+        let hits = match_phones(&db, 2, &asked).unwrap();
+        assert_eq!(hits.len(), 1, "hidden, unknown and duplicate numbers are not returned");
+        assert_eq!((hits[0].0.as_str(), hits[0].1.id), ("+989121234567", 1));
+        assert!(match_phones(&db, 1, &asked).unwrap().is_empty(), "you do not match yourself");
+        assert_eq!(phone_state(&db, 3).unwrap(), (true, false));
+        set_phone(&db, 1, None, true).unwrap();
+        assert_eq!(phone_state(&db, 1).unwrap(), (false, false));
+        set_phone(&db, 2, Some("+989121234567"), true).unwrap();
     }
 
     #[test]

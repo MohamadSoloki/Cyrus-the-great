@@ -36,6 +36,8 @@ pub fn routes() -> Router<App> {
         .route("/rooms/{room}/scheduled", post(schedule_message))
         .route("/rooms/{room}/draft", get(get_draft).put(put_draft))
         .route("/rooms/{room}/messages/{id}/replies", get(replies))
+        .route("/phone", get(get_phone).put(put_phone))
+        .route("/contacts/match", post(match_contacts))
         .route("/keys", put(put_key))
         .route("/keys/{user}", get(get_key))
         .route("/update", get(update_status))
@@ -1556,4 +1558,54 @@ async fn link_preview(
         Some(preview) => Json(preview).into_response(),
         None => StatusCode::NO_CONTENT.into_response(),
     })
+}
+
+async fn get_phone(State(app): State<App>, auth: Auth) -> Result<Json<Value>> {
+    let (set, discoverable) = auth.run(&app, |db, user| store::phone_state(db, user.id)).await?;
+    Ok(Json(json!({"set": set, "discoverable": discoverable})))
+}
+
+#[derive(Deserialize)]
+struct PhoneInput {
+    phone: Option<String>,
+    #[serde(default = "yes")]
+    discoverable: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+async fn put_phone(State(app): State<App>, auth: Auth, Json(input): Json<PhoneInput>) -> Result<StatusCode> {
+    let limits = app.limits.clone();
+    auth.run(&app, move |db, user| {
+        limits.hit(&format!("phone:{}", user.id), 10, Duration::from_secs(3600))?;
+        store::set_phone(db, user.id, input.phone.as_deref(), input.discoverable)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ContactsInput {
+    numbers: Vec<String>,
+}
+
+/// Find Cyrus accounts for phone numbers (a contact list). Numbers are hashed for the lookup and never stored.
+async fn match_contacts(
+    State(app): State<App>,
+    auth: Auth,
+    Json(input): Json<ContactsInput>,
+) -> Result<Json<Value>> {
+    if input.numbers.len() > 3_000 {
+        return Err(Error::bad("Check up to 3,000 numbers at a time."));
+    }
+    let limits = app.limits.clone();
+    let found = auth
+        .run(&app, move |db, user| {
+            limits.hit(&format!("contacts:{}", user.id), 12, Duration::from_secs(3600))?;
+            store::match_phones(db, user.id, &input.numbers)
+        })
+        .await?;
+    Ok(Json(json!(found.into_iter().map(|(phone, user)| json!({"phone": phone, "user": user})).collect::<Vec<_>>())))
 }

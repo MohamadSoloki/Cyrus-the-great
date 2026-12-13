@@ -247,6 +247,15 @@ fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/contacts.js",
+            get(|| async {
+                asset(
+                    include_str!("../web/contacts.js"),
+                    "text/javascript; charset=utf-8",
+                )
+            }),
+        )
+        .route(
             "/presence.js",
             get(|| async {
                 asset(
