@@ -18,6 +18,8 @@ namespace {
 constexpr wchar_t window_class[] = L"CyrusDesktopWindow";
 constexpr UINT_PTR startup_timer = 1;
 constexpr UINT_PTR retry_timer = 2;
+constexpr UINT_PTR share_timer = 3;
+constexpr UINT share_search_limit = 800;  // 150 ms ticks: look for two minutes while the picker may be open
 constexpr int retry_button_id = 100;
 constexpr UINT tray_message = WM_APP + 1;
 constexpr UINT tray_icon_id = 1;
@@ -39,6 +41,7 @@ struct Session {
     HRESULT error = S_OK;
     bool waiting = false;
     bool retried = false;
+    UINT share_ticks = 0;
     bool interactive = false;
     NOTIFYICONDATAW tray{};
     bool tray_visible = false;
@@ -125,6 +128,29 @@ struct Session {
         error = FAILED(result) ? result : E_FAIL;
         DestroyWindow(window);
         return S_OK;
+    }
+
+    // WebView2 has no setting for Chromium's "is sharing your screen" bar, so find its small top-level window
+    // (owned by the browser process, titled with our address) and hide it. Cyrus has its own Stop sharing button.
+    bool hide_share_bar() const {
+        UINT32 browser = 0;
+        if (!webview || FAILED(webview->get_BrowserProcessId(&browser))) return false;
+        struct Search { DWORD browser; std::wstring host; bool hidden; } search{browser, origin.substr(origin.find(L"://") + 3), false};
+        EnumWindows([](HWND other, LPARAM context) -> BOOL {
+            auto *found = reinterpret_cast<Search *>(context);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(other, &owner);
+            RECT box{};
+            wchar_t title[256]{};
+            if (owner != found->browser || !IsWindowVisible(other) || !GetWindowRect(other, &box) ||
+                box.bottom - box.top > 240 || !GetWindowTextW(other, title, 256) || !wcsstr(title, found->host.c_str())) {
+                return TRUE;
+            }
+            ShowWindow(other, SW_HIDE);
+            found->hidden = true;
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&search));
+        return search.hidden;
     }
 
     bool is_local(const std::wstring &url) const {
@@ -230,6 +256,8 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             if (wparam == retry_timer) {
                 KillTimer(window, retry_timer);
                 session->load();
+            } else if (wparam == share_timer) {
+                if (session->hide_share_bar() || ++session->share_ticks > share_search_limit) KillTimer(window, share_timer);
             } else if (wparam == startup_timer) {
                 if (!session->controller) session->fail(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
                 else session->show_problem(L"Cyrus is taking too long to open. Try again.");
@@ -384,6 +412,21 @@ HRESULT connect_webview(const std::shared_ptr<Session> &session, ICoreWebView2Co
             return S_OK;
         }).Get(), &process_failed);
     if (FAILED(result)) return session->fail(result);
+
+    // Needs a newer WebView2 runtime; without it the sharing bar simply stays.
+    ComPtr<ICoreWebView2_27> sharing;
+    EventRegistrationToken capture{};
+    if (SUCCEEDED(session->webview.As(&sharing))) {
+        sharing->add_ScreenCaptureStarting(Callback<ICoreWebView2ScreenCaptureStartingEventHandler>(
+            [weak](ICoreWebView2 *, ICoreWebView2ScreenCaptureStartingEventArgs *) -> HRESULT {
+                auto state = weak.lock();
+                if (state && IsWindow(state->window)) {
+                    state->share_ticks = 0;
+                    SetTimer(state->window, share_timer, 150, nullptr);
+                }
+                return S_OK;
+            }).Get(), &capture);
+    }
 
     session->resize();
     session->event(GetCurrentThreadId(), FALSE, session->context);
