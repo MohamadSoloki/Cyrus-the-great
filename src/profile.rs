@@ -10,19 +10,9 @@ pub struct Style {
     about: String,
     pronouns: String,
     status: String,
-    palette: Palette,
+    colors: Option<[String; 2]>,
     frame: Frame,
     effect: Effect,
-}
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Palette {
-    #[default]
-    Spruce,
-    Ember,
-    Tide,
-    Dusk,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -122,6 +112,17 @@ impl Edit {
                 false,
                 "Use up to 80 characters for your status.",
             )?;
+            if let Some(colors) = &mut style.colors {
+                for color in colors {
+                    color.make_ascii_lowercase();
+                    if !(color.len() == 7
+                        && color.starts_with('#')
+                        && color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+                    {
+                        return Err(Error::bad("Choose valid profile colors."));
+                    }
+                }
+            }
             Some(serde_json::to_string(&style).map_err(|_| Error::internal())?)
         } else {
             None
@@ -299,5 +300,24 @@ mod tests {
         db.execute("DELETE FROM members WHERE user_id=2", [])
             .unwrap();
         assert!(view(&db, 2, 1).is_err());
+    }
+
+    #[test]
+    fn profile_colors_are_checked_and_normalized() {
+        let edit = |colors: Option<[&str; 2]>| Edit {
+            name: "One".into(),
+            style: Some(Style {
+                colors: colors.map(|pair| pair.map(String::from)),
+                ..Style::default()
+            }),
+            avatar_image: None,
+            banner_image: None,
+        };
+        let saved = edit(Some(["#AABBCC", "#000000"])).validate().unwrap().style.unwrap();
+        assert!(saved.contains(r##""colors":["#aabbcc","#000000"]"##), "{saved}");
+        assert!(edit(None).validate().is_ok());
+        for bad in ["red", "#12345", "#12345g", "123456", "#1234567"] {
+            assert!(edit(Some([bad, "#000000"])).validate().is_err(), "{bad}");
+        }
     }
 }

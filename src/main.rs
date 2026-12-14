@@ -256,6 +256,15 @@ fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/colors.js",
+            get(|| async {
+                asset(
+                    include_str!("../web/colors.js"),
+                    "text/javascript; charset=utf-8",
+                )
+            }),
+        )
+        .route(
             "/presence.js",
             get(|| async {
                 asset(

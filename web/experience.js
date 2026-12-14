@@ -257,8 +257,8 @@ function profileImage(id, kind, revision) {
 function renderProfileCard(profile, previews = {}, edit = null) {
   const { user, style, banner } = profile;
   const card = node("section", "identity-card identity-enhanced");
-  card.dataset.palette = style.palette;
   card.dataset.effect = style.effect;
+  if (style.colors) paintProfileColors(card, style.colors);
   const header = node("div", "identity-banner");
   const source = previews.banner || (banner && profileImage(user.id, "banner", banner));
   if (source) {
@@ -288,6 +288,17 @@ function renderProfileCard(profile, previews = {}, edit = null) {
   }
   return card;
 }
+
+// Two colors run top to bottom behind the whole card; text switches between light and dark to stay readable.
+function paintProfileColors(card, [top, bottom]) {
+  card.classList.add("identity-colored");
+  card.style.setProperty("--card-top", top);
+  card.style.setProperty("--card-bottom", bottom);
+  card.style.setProperty("--aside", mixHex(top, bottom, 0.35));
+  card.dataset.tone = isLightColor(mixHex(top, bottom, 0.5)) ? "light" : "dark";
+}
+
+const colorPairs = [["#5865f2", "#1e1f4a"], ["#f4a476", "#622e32"], ["#82d5d9", "#23475c"], ["#e7aadb", "#49365f"], ["#98cbb1", "#244e41"], ["#ffd166", "#7a3e00"]];
 
 function imageEditor(kind, name, edit, hasImage) {
   const overlay = node("div", `image-edit image-edit-${kind}`);
@@ -390,6 +401,41 @@ function profileEditor(initial) {
   const error = node("p", "form-error");
   error.setAttribute("role", "alert");
   const enhancedFields = node("div", "enhanced-fields");
+
+  // Profile colors: a top and a bottom color, edited one at a time with the picker.
+  let colors = initial.style.colors ? [...initial.style.colors] : null;
+  const fallback = ["#244e41", "#1d1e22"];
+  let side = 0;
+  const colorBlock = node("div", "profile-colors");
+  const sideBar = node("div", "color-sides");
+  const chips = [];
+  const sideButtons = ["Top color", "Bottom color"].map((name, index) => {
+    const choose = button(name, "color-side", () => { side = index; showSide(); });
+    const chip = node("span", "color-chip");
+    chips.push(chip);
+    choose.prepend(chip);
+    return choose;
+  });
+  const colorEditor = colorPicker((colors || fallback)[0], color => {
+    colors ??= [...fallback];
+    colors[side] = color;
+    update();
+  });
+  function showSide() {
+    sideButtons.forEach((choose, index) => choose.setAttribute("aria-pressed", String(index === side)));
+    colorEditor.set((colors || fallback)[side]);
+  }
+  const presets = node("div", "color-presets");
+  for (const pair of colorPairs) {
+    const preset = button(`Use ${pair[0]} to ${pair[1]}`, "color-preset", () => { colors = [...pair]; showSide(); update(); });
+    preset.textContent = "";
+    preset.style.background = `linear-gradient(${pair[0]}, ${pair[1]})`;
+    presets.append(preset);
+  }
+  sideBar.append(...sideButtons,
+    button("Swap top and bottom colors", "color-tool", () => { if (colors) { colors.reverse(); showSide(); update(); } }, "swap"),
+    button("Use the default colors", "color-tool", () => { colors = null; showSide(); update(); }, "reset"));
+  colorBlock.append(node("h4", "", "Profile colors"), sideBar, colorEditor.element, presets);
   const save = node("button", "primary", "Save changes");
   save.type = "submit";
   let pending = 0;
@@ -438,7 +484,7 @@ function profileEditor(initial) {
     profileField("About me", "about", initial.style.about, 300, "textarea"),
   );
   enhancedFields.append(
-    profileChoice("Profile palette", "palette", initial.style.palette, [["spruce", "Spruce"], ["ember", "Ember"], ["tide", "Tide"], ["dusk", "Dusk"]]),
+    colorBlock,
     profileChoice("Profile effect", "effect", initial.style.effect, [["none", "None"], ["gleam", "Gleam"], ["drift", "Drift"]]),
   );
   fields.append(enhancedFields);
@@ -453,12 +499,13 @@ function profileEditor(initial) {
     return {
       name: state.name.value.trim(),
       style: { pronouns: state.pronouns.value.trim(), status: state.status.value.trim(),
-        about: state.about.value.trim(), palette: state.palette.value, frame: "none", effect: state.effect.value },
+        about: state.about.value.trim(), colors, frame: "none", effect: state.effect.value },
     };
   }
 
   function update() {
     const state = values();
+    chips.forEach((chip, index) => { chip.style.background = (colors || fallback)[index]; });
     previewCard.replaceChildren(renderProfileCard({
       user: { ...base.user, name: state.name, avatar: staged.avatar ? null : base.user.avatar },
       style: state.style, banner: staged.banner ? null : base.banner,
@@ -493,6 +540,7 @@ function profileEditor(initial) {
     finally { submitting = false; toggleSave(); }
   });
   update();
+  showSide();
   return section;
 }
 
