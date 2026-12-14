@@ -1195,9 +1195,7 @@ $("cancel-context").addEventListener("click", clearContext);
 $("timeline").addEventListener("scroll", () => { if (current) scheduleRead(current); });
 $("composer").addEventListener("submit", sendMessage);
 $("attach-button").addEventListener("click", () => $("attachment-input").click());
-$("attachment-input").addEventListener("change", event => {
-  const file = event.target.files[0];
-  event.target.value = "";
+function attachFile(file) {
   if (!current || !file || current.context?.type === "edit") return;
   $("composer-error").textContent = "";
   if (file.size > MAX_ATTACHMENT) {
@@ -1206,7 +1204,43 @@ $("attachment-input").addEventListener("change", event => {
   }
   drafts.set(current.room.id, { ...drafts.get(current.room.id), file });
   refreshComposer();
+}
+
+$("attachment-input").addEventListener("change", event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  attachFile(file);
 });
+
+// Dropping a file on the window attaches it to the conversation that is open. The default is always cancelled
+// so the browser never navigates away to the dropped file.
+{
+  let depth = 0;
+  const carriesFiles = event => [...(event.dataTransfer?.types || [])].includes("Files");
+  const canAttach = () => Boolean(current && !current.room.voice && current.context?.type !== "edit" && !$("workspace").hidden);
+  const hide = () => { depth = 0; $("drop-overlay").hidden = true; };
+  addEventListener("dragenter", event => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    depth++;
+    if (canAttach()) {
+      $("drop-overlay-name").textContent = current.room.space_id ? `#${current.room.name}` : current.room.name;
+      $("drop-overlay").hidden = false;
+    }
+  });
+  addEventListener("dragover", event => { if (carriesFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = canAttach() ? "copy" : "none"; } });
+  addEventListener("dragleave", event => { if (carriesFiles(event) && --depth <= 0) hide(); });
+  addEventListener("drop", event => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    hide();
+    if (!canAttach()) { toast("Open a text conversation to attach a file."); return; }
+    const files = [...event.dataTransfer.files];
+    if (files.length > 1) toast("Only one file can be attached at a time. Using the first.");
+    attachFile(files[0]);
+    $("compose-text").focus();
+  });
+}
 $("remove-attachment").addEventListener("click", () => {
   if (!current) return;
   drafts.set(current.room.id, { ...drafts.get(current.room.id), file: null });

@@ -58,7 +58,7 @@ The APK is a client for a [shared Cyrus instance](#share-an-instance). The phone
 - In a voice room, a ring shows who is speaking, and the channel list shows who is in each voice room. Drag the slider on someone's tile to change how loud they are for you; Cyrus remembers it. Open **Voice settings** to choose a microphone and speaker or set a push-to-talk key (it works while the Cyrus window is focused). Viewers can lower a stream's quality from its tile, which also lowers what the sharer uploads for that viewer.
 - On Windows, closing the Cyrus window keeps it running in the tray so a voice call continues. Use the tray icon to open Cyrus again or choose **Quit Cyrus**.
 
-Export is available to community owners. Use the paperclip to send an image or file up to 16 MiB per message. Open **Shared files** in the conversation details to find older attachments. New messages are saved to the device's send queue until Cyrus confirms them, and direct conversations show when the other person has read a message. If a browser cannot load Cyrus while disconnected, reopen it once the server is reachable to resume the queue.
+Export is available to community owners. Use the paperclip, or drag a file onto the window, to send an image or file up to 16 MiB per message (one file at a time, to the conversation that is open). Open **Shared files** in the conversation details to find older attachments. New messages are saved to the device's send queue until Cyrus confirms them, and direct conversations show when the other person has read a message. If a browser cannot load Cyrus while disconnected, reopen it once the server is reachable to resume the queue.
 
 ### Themes
 
