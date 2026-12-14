@@ -87,6 +87,17 @@ function applyAppearance() {
   paintTheme(root, theme, theme === "custom" ? appearance.custom : colorThemes.get(theme));
   root.toggleAttribute("data-dark-sidebar", theme === "light" && appearance.darkSidebar);
   Object.assign(root.dataset, { density: appearance.density, chatSize: appearance.size });
+  syncTitleBar(root);
+}
+
+// In the Windows app, tell the window frame our background so its title bar matches the theme.
+function syncTitleBar(root) {
+  const webview = window.chrome?.webview;
+  const channels = getComputedStyle(root).backgroundColor.match(/\d+/g);
+  if (!webview || !channels || channels.length < 3) return;
+  const [r, g, b] = channels.map(Number);
+  const hex = [r, g, b].map(value => value.toString(16).padStart(2, "0")).join("");
+  webview.postMessage(`cyrus-titlebar:${hex}:${0.299 * r + 0.587 * g + 0.114 * b < 128 ? 1 : 0}`);
 }
 
 function setAppearance(changes) {
@@ -242,26 +253,24 @@ function profileImage(id, kind, revision) {
   return `/api/profiles/${Number(id)}/${kind}?v=${encodeURIComponent(revision)}`;
 }
 
-function renderProfileCard(profile, previews = {}) {
+// `edit` (only in the profile editor) adds hover buttons on the banner and avatar to change or remove the picture.
+function renderProfileCard(profile, previews = {}, edit = null) {
   const { user, style, banner } = profile;
-  const special = style.enhanced;
-  const card = node("section", `identity-card${special ? " identity-enhanced" : ""}`);
-  card.dataset.palette = special ? style.palette : "spruce";
-  card.dataset.effect = special ? style.effect : "none";
+  const card = node("section", "identity-card identity-enhanced");
+  card.dataset.effect = style.effect;
+  if (style.colors) paintProfileColors(card, style.colors);
   const header = node("div", "identity-banner");
   const source = previews.banner || (banner && profileImage(user.id, "banner", banner));
-  if (special && source) {
+  if (source) {
     const image = node("img");
     image.alt = "";
     image.src = source;
     header.append(image);
   }
   const portrait = avatar(user.name || user.handle, user.id, "identity-avatar", user.avatar, previews.avatar);
-  portrait.dataset.frame = special ? style.frame : "none";
   const body = node("div", "identity-body");
   const identity = node("div", "identity-name");
   identity.append(node("h3", "", user.name || user.handle));
-  if (special) identity.append(node("span", "identity-edition", "Enhanced"));
   body.append(identity, node("p", "identity-handle", `@${user.handle}`));
   if (style.pronouns) body.append(node("p", "identity-pronouns", style.pronouns));
   if (style.status) body.append(node("p", "identity-status", style.status));
@@ -273,7 +282,29 @@ function renderProfileCard(profile, previews = {}) {
     body.append(bio);
   }
   card.append(header, portrait, body);
+  if (edit) {
+    header.append(imageEditor("banner", "Banner", edit, edit.hasBanner));
+    card.insertBefore(imageEditor("avatar", "Avatar", edit, edit.hasAvatar), body);
+  }
   return card;
+}
+
+// Two colors run top to bottom behind the whole card; text switches between light and dark to stay readable.
+function paintProfileColors(card, [top, bottom]) {
+  card.classList.add("identity-colored");
+  card.style.setProperty("--card-top", top);
+  card.style.setProperty("--card-bottom", bottom);
+  card.style.setProperty("--aside", mixHex(top, bottom, 0.35));
+  card.dataset.tone = isLightColor(mixHex(top, bottom, 0.5)) ? "light" : "dark";
+}
+
+const colorPairs = [["#5865f2", "#1e1f4a"], ["#f4a476", "#622e32"], ["#82d5d9", "#23475c"], ["#e7aadb", "#49365f"], ["#98cbb1", "#244e41"], ["#ffd166", "#7a3e00"]];
+
+function imageEditor(kind, name, edit, hasImage) {
+  const overlay = node("div", `image-edit image-edit-${kind}`);
+  overlay.append(button(`Change ${name.toLowerCase()} picture`, "image-edit-choose", () => edit.choose(kind), "photo"));
+  if (hasImage) overlay.append(button(`Remove ${name.toLowerCase()} picture`, "image-edit-clear", () => edit.clear(kind), "trash"));
+  return overlay;
 }
 
 async function openProfile(id) {
@@ -370,6 +401,41 @@ function profileEditor(initial) {
   const error = node("p", "form-error");
   error.setAttribute("role", "alert");
   const enhancedFields = node("div", "enhanced-fields");
+
+  // Profile colors: a top and a bottom color, edited one at a time with the picker.
+  let colors = initial.style.colors ? [...initial.style.colors] : null;
+  const fallback = ["#244e41", "#1d1e22"];
+  let side = 0;
+  const colorBlock = node("div", "profile-colors");
+  const sideBar = node("div", "color-sides");
+  const chips = [];
+  const sideButtons = ["Top color", "Bottom color"].map((name, index) => {
+    const choose = button(name, "color-side", () => { side = index; showSide(); });
+    const chip = node("span", "color-chip");
+    chips.push(chip);
+    choose.prepend(chip);
+    return choose;
+  });
+  const colorEditor = colorPicker((colors || fallback)[0], color => {
+    colors ??= [...fallback];
+    colors[side] = color;
+    update();
+  });
+  function showSide() {
+    sideButtons.forEach((choose, index) => choose.setAttribute("aria-pressed", String(index === side)));
+    colorEditor.set((colors || fallback)[side]);
+  }
+  const presets = node("div", "color-presets");
+  for (const pair of colorPairs) {
+    const preset = button(`Use ${pair[0]} to ${pair[1]}`, "color-preset", () => { colors = [...pair]; showSide(); update(); });
+    preset.textContent = "";
+    preset.style.background = `linear-gradient(${pair[0]}, ${pair[1]})`;
+    presets.append(preset);
+  }
+  sideBar.append(...sideButtons,
+    button("Swap top and bottom colors", "color-tool", () => { if (colors) { colors.reverse(); showSide(); update(); } }, "swap"),
+    button("Use the default colors", "color-tool", () => { colors = null; showSide(); update(); }, "reset"));
+  colorBlock.append(node("h4", "", "Profile colors"), sideBar, colorEditor.element, presets);
   const save = node("button", "primary", "Save changes");
   save.type = "submit";
   let pending = 0;
@@ -385,53 +451,44 @@ function profileEditor(initial) {
     if (next?.url) profilePreviews.add(next.url);
   }
 
-  function upload(kind, title) {
-    const tile = node("div", "image-setting");
-    const label = node("label", "", title);
-    const input = node("input");
-    input.type = "file";
-    input.accept = "image/png,image/jpeg,image/webp";
-    label.append(input);
-    const remove = button("Remove", "text-button", () => {
-      tickets[kind]++;
-      stage(kind, { encoded: "", url: null });
-      input.value = "";
-      update();
-    });
-    input.addEventListener("change", async () => {
-      const file = input.files[0];
-      if (!file) return;
-      const ticket = ++tickets[kind];
-      pending++;
-      toggleSave();
-      error.textContent = "";
-      try {
-        const result = await cropProfileImage(file, kind);
-        if (tickets[kind] === ticket && form.isConnected) { stage(kind, result); update(); }
-        else URL.revokeObjectURL(result.url);
-      } catch (failure) { if (tickets[kind] === ticket) error.textContent = failure.message; }
-      finally { pending--; toggleSave(); }
-    });
-    tile.append(label, remove);
-    return tile;
-  }
+  const picker = node("input");
+  picker.type = "file";
+  picker.accept = "image/png,image/jpeg,image/webp";
+  picker.hidden = true;
+  let picking = null;
+  picker.addEventListener("change", async () => {
+    const file = picker.files[0];
+    const kind = picking;
+    picker.value = "";
+    if (!file || !kind) return;
+    const ticket = ++tickets[kind];
+    pending++;
+    toggleSave();
+    error.textContent = "";
+    try {
+      const result = await cropProfileImage(file, kind);
+      if (tickets[kind] === ticket && form.isConnected) { stage(kind, result); update(); }
+      else URL.revokeObjectURL(result.url);
+    } catch (failure) { if (tickets[kind] === ticket) error.textContent = failure.message; }
+    finally { pending--; toggleSave(); }
+  });
+  const edit = {
+    choose: kind => { picking = kind; picker.click(); },
+    clear: kind => { tickets[kind]++; stage(kind, { encoded: "", url: null }); update(); },
+  };
 
   fields.append(
-    profileChoice("Profile style", "variant", initial.style.enhanced ? "enhanced" : "standard", [["standard", "Standard"], ["enhanced", "Enhanced"]]),
     profileField("Display name", "name", initial.user.name, 50),
     profileField("Pronouns", "pronouns", initial.style.pronouns, 45),
     profileField("Custom status", "status", initial.style.status, 80),
     profileField("About me", "about", initial.style.about, 300, "textarea"),
-    upload("avatar", "Avatar image"),
   );
   enhancedFields.append(
-    profileChoice("Profile palette", "palette", initial.style.palette, [["spruce", "Spruce"], ["ember", "Ember"], ["tide", "Tide"], ["dusk", "Dusk"]]),
-    profileChoice("Avatar frame", "frame", initial.style.frame, [["none", "None"], ["ring", "Halo"], ["offset", "Offset"]]),
+    colorBlock,
     profileChoice("Profile effect", "effect", initial.style.effect, [["none", "None"], ["gleam", "Gleam"], ["drift", "Drift"]]),
-    upload("banner", "Banner image"),
   );
   fields.append(enhancedFields);
-  layout.append(fields, preview);
+  layout.append(fields, preview, picker);
   const actions = node("div", "profile-save");
   actions.append(error, save);
   form.append(layout, actions);
@@ -441,19 +498,22 @@ function profileEditor(initial) {
     const state = form.elements;
     return {
       name: state.name.value.trim(),
-      style: { enhanced: state.variant.value === "enhanced", pronouns: state.pronouns.value.trim(),
-        status: state.status.value.trim(), about: state.about.value.trim(), palette: state.palette.value,
-        frame: state.frame.value, effect: state.effect.value },
+      style: { pronouns: state.pronouns.value.trim(), status: state.status.value.trim(),
+        about: state.about.value.trim(), colors, frame: "none", effect: state.effect.value },
     };
   }
 
   function update() {
     const state = values();
-    enhancedFields.hidden = !state.style.enhanced;
+    chips.forEach((chip, index) => { chip.style.background = (colors || fallback)[index]; });
     previewCard.replaceChildren(renderProfileCard({
       user: { ...base.user, name: state.name, avatar: staged.avatar ? null : base.user.avatar },
       style: state.style, banner: staged.banner ? null : base.banner,
-    }, { avatar: staged.avatar?.url, banner: staged.banner?.url }));
+    }, { avatar: staged.avatar?.url, banner: staged.banner?.url }, {
+      ...edit,
+      hasAvatar: staged.avatar ? Boolean(staged.avatar.url) : Boolean(base.user.avatar),
+      hasBanner: staged.banner ? Boolean(staged.banner.url) : Boolean(base.banner),
+    }));
   }
   form.addEventListener("input", update);
   form.addEventListener("submit", async event => {
@@ -475,12 +535,12 @@ function profileEditor(initial) {
       base = updated;
       stage("avatar", null);
       stage("banner", null);
-      form.querySelectorAll('input[type="file"]').forEach(input => { input.value = ""; });
       if (form.isConnected) { update(); toast("Profile saved."); }
     } catch (failure) { error.textContent = failure.message; }
     finally { submitting = false; toggleSave(); }
   });
   update();
+  showSide();
   return section;
 }
 
@@ -826,4 +886,78 @@ async function waitForUpdate(version) {
     dialog("Update status", [failure], "update-dialog");
   } else toast("Cyrus could not confirm the update restart.");
   refreshUpdate(true);
+}
+
+// Right-click menu for a person: profile, mention, message, personal volume and, for managers, role and permissions.
+function closeUserMenu() {
+  document.querySelector(".context-menu")?.remove();
+}
+
+async function mentionUser(user) {
+  const here = current?.room;
+  if (here?.voice) {
+    const text = home.rooms.find(room => room.space_id === here.space_id && !room.voice);
+    if (text) await openRoom(text.id);
+  }
+  const box = $("compose-text");
+  box.value += `${box.value && !/\s$/.test(box.value) ? " " : ""}@${user.handle} `;
+  box.dispatchEvent(new Event("input"));
+  box.focus();
+}
+
+async function showUserMenu(x, y, user, space) {
+  closeUserMenu();
+  const self = user.id === home.user.id;
+  let member = null;
+  if (!self && canManage(space)) {
+    try { member = (await api(`/spaces/${space.id}/members`)).find(item => item.user.id === user.id); } catch { /* the menu works without it */ }
+    if (member && (member.role === "owner" || (space.role === "moderator" && member.role !== "member"))) member = null;
+  }
+  const menu = node("div", "context-menu");
+  menu.setAttribute("role", "menu");
+  const add = (label, action, className = "") => {
+    const entry = button(label, `menu-item ${className}`, () => { closeUserMenu(); action(); });
+    entry.setAttribute("role", "menuitem");
+    menu.append(entry);
+  };
+  add("Profile", () => openProfile(user.id));
+  add("Mention", () => mentionUser(user));
+  if (self) {
+    add("Edit profile", () => showSettings("profile"));
+  } else {
+    add("Message", () => openDirect(user.handle));
+    const row = node("label", "menu-volume");
+    const slider = node("input");
+    slider.type = "range";
+    slider.min = "0";
+    slider.max = "100";
+    slider.value = String(volumeFor(user.id));
+    slider.addEventListener("input", () => {
+      voiceVolumes[user.id] = Number(slider.value);
+      try { localStorage.setItem("cyrus.voice.volumes", JSON.stringify(voiceVolumes)); } catch { /* volume is only a convenience */ }
+      for (const peer of voiceCall?.peers.values() ?? []) if (peer.member.user.id === user.id) applyPeerAudio(peer);
+    });
+    row.append(node("span", "", "User volume"), slider);
+    menu.append(row);
+  }
+  if (member) add("Roles and permissions", () => manageMember(space, member), "danger");
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  document.body.append(menu);
+  const box = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - box.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, innerHeight - box.height - 4))}px`;
+  menu.querySelector("button")?.focus();
+  const close = event => {
+    if (event.type === "keydown" && event.key !== "Escape") {
+      const items = [...menu.querySelectorAll("button")];
+      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+      if (step) { event.preventDefault(); items[(items.indexOf(document.activeElement) + step + items.length) % items.length]?.focus(); }
+      return;
+    }
+    if ((event.type === "pointerdown" && menu.contains(event.target)) || (event.type === "blur" && event.target !== window)) return;
+    closeUserMenu();
+    for (const name of ["pointerdown", "keydown", "resize", "blur"]) removeEventListener(name, close, true);
+  };
+  for (const name of ["pointerdown", "keydown", "resize", "blur"]) addEventListener(name, close, true);
 }

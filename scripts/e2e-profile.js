@@ -1,0 +1,33 @@
+// Profile editor: hover-to-change avatar and banner, no style or frame choices.
+// Start a server on an empty data directory (cyrus --data-dir <empty> --no-open), then: node scripts/e2e-profile.js
+const { chromium } = require('playwright');
+const PIC = { name: 'pic.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAASwAAAEsCAIAAAD2HxkiAAADV0lEQVR4nO3TMQ0AMAzAsAIrfw1WYeSYJQPIk3m7QGjyAvicCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKImRBiJoSYCSFmQoiZEGImhJgJIWZCiJkQYiaEmAkhZkKIHSgRjbp+JnrkAAAAAElFTkSuQmCC', 'base64') };
+const ok=(n,p,i='')=>{console.log(p?'PASS':'FAIL',n,i);if(!p)process.exitCode=1};
+(async()=>{const b=await chromium.launch();const p=await (await b.newContext({viewport:{width:1280,height:800}})).newPage();const errs=[];p.on('pageerror',e=>errs.push(e.message));
+await p.goto('http://127.0.0.1:8787');
+await p.evaluate(()=>fetch('/api/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({handle:'alice',name:'Alice',password:'testpass-12345'})}));
+await p.reload();await p.waitForSelector('#workspace:not([hidden])');
+await p.evaluate(()=>showSettings('profile'));await p.waitForSelector('.profile-preview .identity-card');
+ok('no profile style select',(await p.locator('#profile-choice-variant').count())===0);
+ok('no frame select',(await p.locator('#profile-choice-frame').count())===0);
+ok('no avatar/banner file fields',(await p.locator('.profile-fields input[type=file]').count())===0);
+ok('no Enhanced badge',(await p.locator('.identity-edition').count())===0);
+const op=()=>p.$eval('.image-edit-avatar',e=>getComputedStyle(e).opacity);
+ok('overlay hidden at rest',(await op())==='0');
+await p.hover('.image-edit-avatar');await p.waitForTimeout(400);
+ok('overlay shows on hover',(await op())==='1');
+const [chooser]=await Promise.all([p.waitForEvent('filechooser'),p.click('.image-edit-avatar .image-edit-choose')]);
+await chooser.setFiles(PIC);
+await p.waitForSelector('.profile-preview .identity-avatar img:not([hidden])');ok('avatar preview updates',true);
+await p.hover('.identity-banner');await p.waitForTimeout(300);
+const [c2]=await Promise.all([p.waitForEvent('filechooser'),p.click('.image-edit-banner .image-edit-choose')]);
+await c2.setFiles(PIC);
+await p.waitForSelector('.profile-preview .identity-banner img');ok('banner preview updates',true);
+await p.click('.profile-save button[type=submit]');await p.waitForSelector('text=Profile saved');
+const prof=await p.evaluate(async()=>{const r=await fetch('/api/profiles/'+home.user.id);return r.json()});
+ok('saved avatar and banner',Boolean(prof.user.avatar)&&Boolean(prof.banner),JSON.stringify([prof.user.avatar,prof.banner]));
+await p.hover('.image-edit-avatar');await p.click('.image-edit-avatar .image-edit-clear');
+await p.click('.profile-save button[type=submit]');await p.waitForTimeout(800);
+const after=await p.evaluate(async()=>{const r=await fetch('/api/profiles/'+home.user.id);return r.json()});
+ok('avatar removed',!after.user.avatar&&Boolean(after.banner));
+ok('no errors',errs.length===0,errs.join('|'));await b.close();})();

@@ -3,6 +3,7 @@
 #define UNICODE
 #include <windows.h>
 #include <shellapi.h>
+#include <dwmapi.h>
 #include <wrl.h>
 #include <WebView2.h>
 #include <algorithm>
@@ -17,9 +18,12 @@ namespace {
 constexpr wchar_t window_class[] = L"CyrusDesktopWindow";
 constexpr UINT_PTR startup_timer = 1;
 constexpr UINT_PTR retry_timer = 2;
+constexpr UINT_PTR share_timer = 3;
+constexpr UINT share_search_limit = 800;  // 150 ms ticks: look for two minutes while the picker may be open
 constexpr int retry_button_id = 100;
 constexpr UINT tray_message = WM_APP + 1;
 constexpr UINT tray_icon_id = 1;
+constexpr wchar_t titlebar_prefix[] = L"cyrus-titlebar:";
 constexpr UINT menu_open = 200;
 constexpr UINT menu_quit = 201;
 UINT taskbar_created = 0;
@@ -37,6 +41,7 @@ struct Session {
     HRESULT error = S_OK;
     bool waiting = false;
     bool retried = false;
+    UINT share_ticks = 0;
     bool interactive = false;
     NOTIFYICONDATAW tray{};
     bool tray_visible = false;
@@ -60,6 +65,16 @@ struct Session {
     void remove_tray() {
         if (tray_visible) Shell_NotifyIconW(NIM_DELETE, &tray);
         tray_visible = false;
+    }
+
+    // The page sends its background color so the title bar looks like part of the app.
+    // These DWM settings need Windows 11 (the dark mode flag also works on Windows 10); older builds ignore them.
+    void set_titlebar(COLORREF background, bool dark) const {
+        const BOOL immersive = dark;
+        const COLORREF text = dark ? RGB(0xdc, 0xde, 0xe1) : RGB(0x1b, 0x1c, 0x1f);
+        DwmSetWindowAttribute(window, 20, &immersive, sizeof(immersive));
+        DwmSetWindowAttribute(window, 35, &background, sizeof(background));
+        DwmSetWindowAttribute(window, 36, &text, sizeof(text));
     }
 
     void restore() const {
@@ -113,6 +128,29 @@ struct Session {
         error = FAILED(result) ? result : E_FAIL;
         DestroyWindow(window);
         return S_OK;
+    }
+
+    // WebView2 has no setting for Chromium's "is sharing your screen" bar, so find its small top-level window
+    // (owned by the browser process, titled with our address) and hide it. Cyrus has its own Stop sharing button.
+    bool hide_share_bar() const {
+        UINT32 browser = 0;
+        if (!webview || FAILED(webview->get_BrowserProcessId(&browser))) return false;
+        struct Search { DWORD browser; std::wstring host; bool hidden; } search{browser, origin.substr(origin.find(L"://") + 3), false};
+        EnumWindows([](HWND other, LPARAM context) -> BOOL {
+            auto *found = reinterpret_cast<Search *>(context);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(other, &owner);
+            RECT box{};
+            wchar_t title[256]{};
+            if (owner != found->browser || !IsWindowVisible(other) || !GetWindowRect(other, &box) ||
+                box.bottom - box.top > 240 || !GetWindowTextW(other, title, 256) || !wcsstr(title, found->host.c_str())) {
+                return TRUE;
+            }
+            ShowWindow(other, SW_HIDE);
+            found->hidden = true;
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&search));
+        return search.hidden;
     }
 
     bool is_local(const std::wstring &url) const {
@@ -218,6 +256,8 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             if (wparam == retry_timer) {
                 KillTimer(window, retry_timer);
                 session->load();
+            } else if (wparam == share_timer) {
+                if (session->hide_share_bar() || ++session->share_ticks > share_search_limit) KillTimer(window, share_timer);
             } else if (wparam == startup_timer) {
                 if (!session->controller) session->fail(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
                 else session->show_problem(L"Cyrus is taking too long to open. Try again.");
@@ -332,13 +372,20 @@ HRESULT connect_webview(const std::shared_ptr<Session> &session, ICoreWebView2Co
     result = webview->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
         [weak](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
             auto state = weak.lock();
-            if (!state || !state->waiting) return S_OK;
+            if (!state) return S_OK;
             LPWSTR from = nullptr;
             LPWSTR message = nullptr;
             if (SUCCEEDED(args->get_Source(&from)) && from && state->is_local(from) &&
-                SUCCEEDED(args->TryGetWebMessageAsString(&message)) && message &&
-                std::wstring(message) == L"cyrus-ready") {
-                state->show_workspace();
+                SUCCEEDED(args->TryGetWebMessageAsString(&message)) && message) {
+                const std::wstring text(message);
+                const size_t prefix = wcslen(titlebar_prefix);
+                if (text.compare(0, prefix, titlebar_prefix) == 0 && text.size() == prefix + 8) {
+                    // "cyrus-titlebar:RRGGBB:D" with D = 1 for a dark color.
+                    const auto rgb = static_cast<unsigned long>(wcstoul(text.substr(prefix, 6).c_str(), nullptr, 16));
+                    state->set_titlebar(RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255), text[prefix + 7] == L'1');
+                } else if (state->waiting && text == L"cyrus-ready") {
+                    state->show_workspace();
+                }
             }
             CoTaskMemFree(message);
             CoTaskMemFree(from);
@@ -365,6 +412,21 @@ HRESULT connect_webview(const std::shared_ptr<Session> &session, ICoreWebView2Co
             return S_OK;
         }).Get(), &process_failed);
     if (FAILED(result)) return session->fail(result);
+
+    // Needs a newer WebView2 runtime; without it the sharing bar simply stays.
+    ComPtr<ICoreWebView2_27> sharing;
+    EventRegistrationToken capture{};
+    if (SUCCEEDED(session->webview.As(&sharing))) {
+        sharing->add_ScreenCaptureStarting(Callback<ICoreWebView2ScreenCaptureStartingEventHandler>(
+            [weak](ICoreWebView2 *, ICoreWebView2ScreenCaptureStartingEventArgs *) -> HRESULT {
+                auto state = weak.lock();
+                if (state && IsWindow(state->window)) {
+                    state->share_ticks = 0;
+                    SetTimer(state->window, share_timer, 150, nullptr);
+                }
+                return S_OK;
+            }).Get(), &capture);
+    }
 
     session->resize();
     session->event(GetCurrentThreadId(), FALSE, session->context);
@@ -448,6 +510,15 @@ HRESULT open_window(const wchar_t *origin, const wchar_t *profile, DesktopEvent 
     if (IsWindow(session->window)) DestroyWindow(session->window);
     return outcome;
 }
+}
+
+// A second launch shows the window that is already running instead of failing to take its port.
+extern "C" BOOL cyrus_focus_existing() {
+    const HWND other = FindWindowW(window_class, nullptr);
+    if (!other) return FALSE;
+    ShowWindow(other, IsIconic(other) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(other);
+    return TRUE;
 }
 
 extern "C" HRESULT cyrus_desktop(const wchar_t *origin, const wchar_t *profile, DesktopEvent event, void *context) {

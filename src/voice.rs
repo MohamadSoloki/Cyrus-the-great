@@ -91,7 +91,7 @@ enum Rtc {
     Answer { sdp: String },
     Ice { candidate: Candidate },
     Restart,
-    Quality { level: String },
+    Quality { height: String, fps: String },
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -122,7 +122,9 @@ impl Rtc {
                         .is_none_or(|value| value.len() < 256)
             }
             Self::Restart => true,
-            Self::Quality { level } => matches!(level.as_str(), "auto" | "hd" | "full" | "quad" | "ultra"),
+            Self::Quality { height, fps } => {
+                matches!(height.as_str(), "auto" | "720" | "1080" | "1440" | "2160") && matches!(fps.as_str(), "auto" | "15" | "30" | "60")
+            }
         }
     }
 }
@@ -509,8 +511,11 @@ mod tests {
         assert!(hub.add(1, peer("b"), second, Arc::new(Notify::new())));
         assert_eq!(hub.members(1).len(), 1, "one user in two tabs is listed once");
         assert!(hub.members(2).is_empty());
-        assert!(Rtc::Quality { level: "hd".into() }.valid());
-        assert!(!Rtc::Quality { level: "8k".into() }.valid());
+        let quality = |height: &str, fps: &str| Rtc::Quality { height: height.into(), fps: fps.into() };
+        assert!(quality("720", "15").valid());
+        assert!(quality("auto", "auto").valid());
+        assert!(!quality("4320", "60").valid());
+        assert!(!quality("720", "144").valid());
     }
 
     #[test]

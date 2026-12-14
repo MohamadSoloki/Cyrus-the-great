@@ -27,6 +27,10 @@ const paths = {
   mic: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6"/>',
   mic_off: '<path d="m3 3 18 18M9 10v2a3 3 0 0 0 5 2m1-5V6a3 3 0 0 0-5-2M5 11v1a7 7 0 0 0 12 5m2-5v-1m-7 8v3m-3 0h6"/>',
   headphones: '<path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="5" height="7" rx="2"/><rect x="16" y="13" width="5" height="7" rx="2"/>',
+  photo: '<path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><circle cx="12" cy="12.5" r="3.5"/>',
+  pipette: '<path d="m14 6 4 4M3 21l1-4 9.5-9.5 3 3L7 20l-4 1ZM14.5 5.5l1.7-1.7a2 2 0 0 1 2.8 0l1.2 1.2a2 2 0 0 1 0 2.8l-1.7 1.7"/>',
+  swap: '<path d="M8 4v16m0 0-3-3m3 3 3-3M16 20V4m0 0-3 3m3-3 3 3"/>',
+  reset: '<path d="M4 12a8 8 0 1 0 3-6.2M4 4v4h4"/>',
   camera: '<rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 6-3v10l-6-3"/>',
   screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
   address_book: '<rect x="5" y="3" width="14" height="18" rx="2"/><circle cx="12" cy="10" r="2.5"/><path d="M8 17a4 4 0 0 1 8 0M3 8h2m-2 4h2m-2 4h2"/>',
@@ -316,12 +320,16 @@ function renderSidebar() {
   $("room-button").hidden = !canManage(space);
   const roomButton = item => {
     const row = navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice, item.unread_count, item.mentions);
+    if (item.voice) row.addEventListener("dblclick", async () => { await openRoom(item.id); joinVoice(false); });
     if (!item.voice_users?.length) return row;
     const group = node("div", "voice-channel");
     const members = node("ul", "voice-members");
     for (const person of item.voice_users) {
       const entry = node("li");
-      entry.append(avatar(person.name, person.id, "mini", person.avatar), node("span", "", person.name));
+      const who = button(person.name, "voice-member", () => openProfile(person.id));
+      who.replaceChildren(avatar(person.name, person.id, "mini", person.avatar), node("span", "", person.name));
+      who.addEventListener("contextmenu", event => { event.preventDefault(); showUserMenu(event.clientX, event.clientY, person, space); });
+      entry.append(who);
       members.append(entry);
     }
     group.append(row, members);
@@ -1187,9 +1195,7 @@ $("cancel-context").addEventListener("click", clearContext);
 $("timeline").addEventListener("scroll", () => { if (current) scheduleRead(current); });
 $("composer").addEventListener("submit", sendMessage);
 $("attach-button").addEventListener("click", () => $("attachment-input").click());
-$("attachment-input").addEventListener("change", event => {
-  const file = event.target.files[0];
-  event.target.value = "";
+function attachFile(file) {
   if (!current || !file || current.context?.type === "edit") return;
   $("composer-error").textContent = "";
   if (file.size > MAX_ATTACHMENT) {
@@ -1198,7 +1204,43 @@ $("attachment-input").addEventListener("change", event => {
   }
   drafts.set(current.room.id, { ...drafts.get(current.room.id), file });
   refreshComposer();
+}
+
+$("attachment-input").addEventListener("change", event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  attachFile(file);
 });
+
+// Dropping a file on the window attaches it to the conversation that is open. The default is always cancelled
+// so the browser never navigates away to the dropped file.
+{
+  let depth = 0;
+  const carriesFiles = event => [...(event.dataTransfer?.types || [])].includes("Files");
+  const canAttach = () => Boolean(current && !current.room.voice && current.context?.type !== "edit" && !$("workspace").hidden);
+  const hide = () => { depth = 0; $("drop-overlay").hidden = true; };
+  addEventListener("dragenter", event => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    depth++;
+    if (canAttach()) {
+      $("drop-overlay-name").textContent = current.room.space_id ? `#${current.room.name}` : current.room.name;
+      $("drop-overlay").hidden = false;
+    }
+  });
+  addEventListener("dragover", event => { if (carriesFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = canAttach() ? "copy" : "none"; } });
+  addEventListener("dragleave", event => { if (carriesFiles(event) && --depth <= 0) hide(); });
+  addEventListener("drop", event => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    hide();
+    if (!canAttach()) { toast("Open a text conversation to attach a file."); return; }
+    const files = [...event.dataTransfer.files];
+    if (files.length > 1) toast("Only one file can be attached at a time. Using the first.");
+    attachFile(files[0]);
+    $("compose-text").focus();
+  });
+}
 $("remove-attachment").addEventListener("click", () => {
   if (!current) return;
   drafts.set(current.room.id, { ...drafts.get(current.room.id), file: null });

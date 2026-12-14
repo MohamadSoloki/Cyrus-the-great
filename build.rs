@@ -32,6 +32,7 @@ fn main() {
     for lib in [
         "WebView2LoaderStatic",
         "advapi32",
+        "dwmapi",
         "gdi32",
         "ole32",
         "oleaut32",

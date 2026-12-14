@@ -9,7 +9,7 @@ Cyrus is a standalone community messenger. The Windows application opens its own
 3. Cyrus opens its window. Windows uses [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download) to display the interface inside the application.
 4. Sign in with an existing account or create one. Use **Create invitation** in room details to invite another account on the same Cyrus instance. To try it locally with a second account, open [127.0.0.1:8787](http://127.0.0.1:8787) in a browser while Cyrus is running.
 
-Closing the Cyrus window hides it in the tray; **Quit Cyrus** in the tray menu stops the local service. On Windows, the default database is `%LOCALAPPDATA%\Cyrus\cyrus.sqlite3`. When upgrading from the browser-based version, close the old console first and sign in once in the new window. Your existing account and chats use the same local database. Back up the data directory with Cyrus stopped. The Windows executable is unsigned.
+Opening Cyrus while it is already running brings its window forward. The title bar takes the color of the current theme. Closing the Cyrus window hides it in the tray; **Quit Cyrus** in the tray menu stops the local service. On Windows, the default database is `%LOCALAPPDATA%\Cyrus\cyrus.sqlite3`. When upgrading from the browser-based version, close the old console first and sign in once in the new window. Your existing account and chats use the same local database. Back up the data directory with Cyrus stopped. The Windows executable is unsigned.
 
 ### In-app updates
 
@@ -45,11 +45,12 @@ The APK is a client for a [shared Cyrus instance](#share-an-instance). The phone
 - Search all your conversations at once from the search dialog. A message with replies shows "N replies"; open it to read the thread and answer in it. Links in messages get a preview card (title and description only); Cyrus fetches the page on the server, refuses private and local addresses, and skips encrypted chats.
 - Drafts follow you between devices (not in encrypted chats). The clock next to the message box sends a message later, up to 30 days ahead, even if you are offline; **Scheduled messages** in the conversation details lists and cancels them.
 - Status dots show who is online, idle, on do not disturb, or offline (someone who picks Invisible looks offline). Set your status and a short note in User settings, under **Status & alerts**.
+- In a voice channel, hover a person in the sidebar to highlight them, click for their profile, or right-click for profile, mention, message, personal volume and (for owners and moderators) roles and permissions. On your own entry the menu offers Edit profile.
 - Find people by phone number: the address-book button in the Direct messages heading searches by number, and **My number** links your own. In the Android app, **Check my contacts** asks Android for permission to read your contacts and lists the ones who are on this server, so you can message them. Numbers are stored only as SHA-256 hashes and contact numbers are not kept. Limits: numbers are not verified by SMS, so the first account to claim a number keeps it and anyone can claim a number that is not theirs; add a verification step before running a public server. Hashing a phone number does not hide it from someone willing to try every possible number, so treat the stored hashes as private data.
 - Desktop notifications for new messages and mentions, switched on per device in **Status & alerts** (not available in the Android app yet). Mute one room with the bell in its header; do not disturb silences everything. The window title shows the unread count.
 - Catch up after a connection drops. The client resumes from a room revision or loads a snapshot when the revision has expired.
 - Review community access from the room details and export a community's roster, room structure, and visible message history as JSON.
-- Open profiles from chat and members. Customize a standard profile with an avatar and bio, or use Enhanced for a banner, palette, frame, and profile effect.
+- Open profiles from chat and members. Every profile can have an avatar, banner, bio, effect and a two-color background (top and bottom) chosen with a color picker that has a hue slider, hex field, eyedropper where the browser supports it, swatches and ready-made gradients. Text switches between light and dark to stay readable on any colors. Hover the avatar or banner in the profile editor and click the camera to change the picture.
 - Change your theme, chat density, and text size in User settings. Use Ctrl+K or Cmd+K to find a room or direct message.
 - Format chat with the composer toolbar or type Markdown directly. Cyrus supports emphasis, inline and fenced code, quotes, lists, and spoilers.
 
@@ -57,7 +58,7 @@ The APK is a client for a [shared Cyrus instance](#share-an-instance). The phone
 - In a voice room, a ring shows who is speaking, and the channel list shows who is in each voice room. Drag the slider on someone's tile to change how loud they are for you; Cyrus remembers it. Open **Voice settings** to choose a microphone and speaker or set a push-to-talk key (it works while the Cyrus window is focused). Viewers can lower a stream's quality from its tile, which also lowers what the sharer uploads for that viewer.
 - On Windows, closing the Cyrus window keeps it running in the tray so a voice call continues. Use the tray icon to open Cyrus again or choose **Quit Cyrus**.
 
-Export is available to community owners. Use the paperclip to send an image or file up to 16 MiB per message. Open **Shared files** in the conversation details to find older attachments. New messages are saved to the device's send queue until Cyrus confirms them, and direct conversations show when the other person has read a message. If a browser cannot load Cyrus while disconnected, reopen it once the server is reachable to resume the queue.
+Export is available to community owners. Use the paperclip, or drag a file onto the window, to send an image or file up to 16 MiB per message (one file at a time, to the conversation that is open). Open **Shared files** in the conversation details to find older attachments. New messages are saved to the device's send queue until Cyrus confirms them, and direct conversations show when the other person has read a message. If a browser cannot load Cyrus while disconnected, reopen it once the server is reachable to resume the queue.
 
 ### Themes
 
@@ -68,7 +69,7 @@ The palette catalog uses original Cyrus colors and names. REA inspection of Disc
 ### Voice and screen sharing
 
 1. In a community, select **Create room** and set **Room type** to **Voice**. Open the room and choose **Join voice** or **Join muted**.
-2. Select a stream quality from 720p at 30 fps through **4K at 60 fps**. Click **Share screen** and choose the screen, application, or tab in your browser. Enable source audio in the browser picker if it is available.
+2. Pick a resolution (720p, 1080p, 1440p or 4K) and a frame rate (15, 30 or 60 fps) separately; the bitrate follows from both. Viewers can lower either one for their own copy of a stream. Click **Share screen** and choose the screen, application, or tab in your browser. Enable source audio in the browser picker if it is available.
    Cyrus prefers H.264 when this device reports a hardware video encoder, so the graphics card does the encoding instead of the CPU. While you share, a line under the call controls shows your resolution, frame rate, codec, whether a graphics card or the CPU encodes, and whether the CPU or network is limiting quality.
 3. Use the camera, microphone, and deafen controls independently. Use the sidebar voice controls to return to the call or disconnect while viewing another room.
 

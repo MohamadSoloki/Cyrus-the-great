@@ -256,6 +256,15 @@ fn router(app: App) -> Router {
             }),
         )
         .route(
+            "/colors.js",
+            get(|| async {
+                asset(
+                    include_str!("../web/colors.js"),
+                    "text/javascript; charset=utf-8",
+                )
+            }),
+        )
+        .route(
             "/presence.js",
             get(|| async {
                 asset(
@@ -456,6 +465,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     let show_desktop = settings.open && settings.bind.ip().is_loopback();
+    #[cfg(windows)]
+    if show_desktop && desktop::focus_existing() {
+        return Ok(());
+    }
     let (listener, app) = runtime.block_on(prepare(&settings, cfg!(windows) && show_desktop))?;
     #[cfg(windows)]
     if show_desktop {

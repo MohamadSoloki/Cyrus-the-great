@@ -10,20 +10,9 @@ pub struct Style {
     about: String,
     pronouns: String,
     status: String,
-    enhanced: bool,
-    palette: Palette,
+    colors: Option<[String; 2]>,
     frame: Frame,
     effect: Effect,
-}
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Palette {
-    #[default]
-    Spruce,
-    Ember,
-    Tide,
-    Dusk,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -123,6 +112,17 @@ impl Edit {
                 false,
                 "Use up to 80 characters for your status.",
             )?;
+            if let Some(colors) = &mut style.colors {
+                for color in colors {
+                    color.make_ascii_lowercase();
+                    if !(color.len() == 7
+                        && color.starts_with('#')
+                        && color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+                    {
+                        return Err(Error::bad("Choose valid profile colors."));
+                    }
+                }
+            }
             Some(serde_json::to_string(&style).map_err(|_| Error::internal())?)
         } else {
             None
@@ -202,22 +202,14 @@ pub fn view(db: &Connection, viewer: i64, target: i64) -> Result<View> {
         )
         .optional()?
         .ok_or(Error::not_found("This profile is unavailable."))?;
-    let mut style = style(db, target)?;
-    let banner = if style.enhanced || viewer == target {
-        db.query_row(
+    let style = style(db, target)?;
+    let banner = db
+        .query_row(
             "SELECT revision FROM profile_media WHERE user_id=? AND kind='banner'",
             [target],
             |row| row.get(0),
         )
-        .optional()?
-    } else {
-        None
-    };
-    if !style.enhanced && viewer != target {
-        style.palette = Palette::default();
-        style.frame = Frame::default();
-        style.effect = Effect::default();
-    }
+        .optional()?;
     Ok(View {
         user,
         style,
@@ -227,9 +219,6 @@ pub fn view(db: &Connection, viewer: i64, target: i64) -> Result<View> {
 
 pub fn media(db: &Connection, viewer: i64, target: i64, kind: &str) -> Result<Vec<u8>> {
     authorize(db, viewer, target)?;
-    if kind == "banner" && viewer != target && !style(db, target)?.enhanced {
-        return Err(Error::not_found("Profile image not found."));
-    }
     db.query_row(
         "SELECT png FROM profile_media WHERE user_id=? AND kind=?",
         params![target, kind],
@@ -292,7 +281,6 @@ mod tests {
         assert!(view(&db, 2, 1).unwrap().style.about.is_empty());
         assert!(view(&db, 3, 1).is_err());
         let style = Style {
-            enhanced: true,
             about: "Working on Cyrus".into(),
             ..Style::default()
         };
@@ -308,10 +296,28 @@ mod tests {
         .unwrap();
         let profile = view(&db, 2, 1).unwrap();
         assert_eq!(profile.user.name, "New name");
-        assert!(profile.style.enhanced);
         assert_eq!(profile.style.about, "Working on Cyrus");
         db.execute("DELETE FROM members WHERE user_id=2", [])
             .unwrap();
         assert!(view(&db, 2, 1).is_err());
+    }
+
+    #[test]
+    fn profile_colors_are_checked_and_normalized() {
+        let edit = |colors: Option<[&str; 2]>| Edit {
+            name: "One".into(),
+            style: Some(Style {
+                colors: colors.map(|pair| pair.map(String::from)),
+                ..Style::default()
+            }),
+            avatar_image: None,
+            banner_image: None,
+        };
+        let saved = edit(Some(["#AABBCC", "#000000"])).validate().unwrap().style.unwrap();
+        assert!(saved.contains(r##""colors":["#aabbcc","#000000"]"##), "{saved}");
+        assert!(edit(None).validate().is_ok());
+        for bad in ["red", "#12345", "#12345g", "123456", "#1234567"] {
+            assert!(edit(Some([bad, "#000000"])).validate().is_err(), "{bad}");
+        }
     }
 }
