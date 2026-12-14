@@ -327,6 +327,7 @@ function renderSidebar() {
     for (const person of item.voice_users) {
       const entry = node("li");
       const who = button(person.name, "voice-member", () => openProfile(person.id));
+      who.dataset.user = person.id;
       who.replaceChildren(avatar(person.name, person.id, "mini", person.avatar), node("span", "", person.name));
       who.addEventListener("contextmenu", event => { event.preventDefault(); showUserMenu(event.clientX, event.clientY, person, space); });
       entry.append(who);

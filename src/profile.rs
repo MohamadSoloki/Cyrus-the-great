@@ -11,17 +11,7 @@ pub struct Style {
     pronouns: String,
     status: String,
     colors: Option<[String; 2]>,
-    frame: Frame,
     effect: Effect,
-}
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Frame {
-    #[default]
-    None,
-    Ring,
-    Offset,
 }
 
 #[derive(Default, Deserialize, Serialize)]
