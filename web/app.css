@@ -827,7 +827,7 @@ form label, .field-label { font-weight: 600; font-size: 13px; color: var(--muted
 .user-panel { padding: 6px 8px; min-height: 56px; }
 .profile-button { border-radius: var(--r-md); padding: 5px 6px; }
 .profile-button:hover { background: var(--wash); }
-.voice-dock { background: color-mix(in srgb, var(--indicator) 10%, var(--aside)); border-top: 0; box-shadow: 0 -1px 0 var(--line); }
+.voice-dock { background: var(--shell); border-top: 0; box-shadow: 0 -1px 0 var(--line); }
 .voice-return { color: var(--indicator); }
 .voice-dock .danger { border-color: transparent; }
 
