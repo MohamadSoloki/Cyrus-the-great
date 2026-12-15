@@ -133,6 +133,8 @@ function voiceControls() {
   $("voice-share").addEventListener("click", toggleShare);
   $("voice-leave").addEventListener("click", () => leaveVoice());
   $("voice-dock-leave").addEventListener("click", () => leaveVoice());
+  // The dock under the room list repeats four controls by pressing the matching stage button.
+  for (const [dock, stage] of [["dock-camera", "voice-camera"], ["dock-share", "voice-share"], ["dock-mute", "voice-mute"], ["dock-deafen", "voice-deafen"]]) $(dock).addEventListener("click", () => $(stage).click());
   $("voice-return").addEventListener("click", () => { if (voiceCall) openRoom(voiceCall.room.id); });
   $("voice-enable-audio").addEventListener("click", () => {
     if (!voiceCall) return;
@@ -761,10 +763,25 @@ function voiceControl(id, label, active, iconName) {
   }
 }
 
+function paintVoiceDock(call) {
+  const space = home?.spaces.find(item => item.id === call.room.space_id);
+  $("voice-dock-state").textContent = call.state;
+  $("voice-dock").classList.toggle("connected", Boolean(call.id));
+  $("voice-dock-label").textContent = space ? `${call.room.name} / ${space.name}` : call.room.name;
+  const mic = Boolean(call.tracks.mic) && !call.muted && !call.deaf;
+  voiceControl("dock-mute", mic ? "Mute microphone" : "Unmute microphone", !mic, mic ? "mic" : "mic_off");
+  voiceControl("dock-deafen", call.deaf ? "Undeafen" : "Deafen", call.deaf);
+  voiceControl("dock-camera", call.tracks.camera ? "Turn off camera" : "Turn on camera", Boolean(call.tracks.camera));
+  voiceControl("dock-share", call.tracks.screen ? "Stop sharing" : "Share screen", Boolean(call.tracks.screen));
+  $("dock-mute").disabled = call.micPending || call.deaf;
+  $("dock-camera").disabled = call.cameraPending || !call.id;
+  $("dock-share").disabled = call.sharePending || !call.id;
+}
+
 function paintVoice() {
   const call = voiceCall;
   $("voice-dock").hidden = !call;
-  $("voice-dock-label").textContent = call ? `${call.room.name} · ${call.state}` : "";
+  if (call) paintVoiceDock(call);
   const room = current?.room;
   // Voice rooms always show the stage; a direct or group chat shows it only while a call is live.
   const direct = Boolean(room) && room.space_id === null;

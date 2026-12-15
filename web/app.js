@@ -48,6 +48,7 @@ const paths = {
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
   chevron_right: '<path d="m9 6 6 6-6 6"/>',
+  signal: '<path d="M5 20v-4m5 4v-8m5 8V8m5 12V4"/>',
   bell_off: '<path d="m3 3 18 18M8 5a6 6 0 0 1 10 6v4m-2 2H4l2-2v-6c0-1 .2-2 .6-3M10 21h4"/>',
 };
 
