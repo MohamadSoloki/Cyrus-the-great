@@ -100,8 +100,26 @@ function paintSpeaking() {
       if (talking) speaking.add(String(peer.member.user.id));
     }
   }
+  paintVoiceTimer();
   // The same green ring on people in the sidebar's voice channel list (only people in your call can be heard).
   for (const entry of document.querySelectorAll(".voice-member")) entry.classList.toggle("speaking", speaking.has(entry.dataset.user));
+}
+
+// The channel you are in turns green and shows how long you have been connected.
+function paintVoiceTimer() {
+  const joined = voiceCall?.joined && voiceCall.room.id;
+  for (const row of document.querySelectorAll("#voice-list button[data-room]")) {
+    const here = joined === Number(row.dataset.room);
+    row.classList.toggle("in-call", here);
+    let timer = row.querySelector(".voice-timer");
+    if (!here) { timer?.remove(); continue; }
+    if (!timer) { timer = node("span", "voice-timer"); row.append(timer); }
+    const seconds = Math.floor((Date.now() - voiceCall.joined) / 1000);
+    const text = seconds >= 3600
+      ? `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`
+      : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    if (timer.textContent !== text) timer.textContent = text;
+  }
 }
 
 function setPushToTalk(call, down) {
@@ -284,6 +302,7 @@ function openVoiceSocket(call) {
       call.iceServers = data.ice_servers;
       call.capacity = data.capacity;
       call.state = "Voice connected";
+      call.joined ??= Date.now();
       call.retries = 0;
       for (const member of data.peers) createVoicePeer(call, member);
       publishVoice(call);

@@ -996,3 +996,6 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 @media (max-width: 600px) {
   .app-layout:has(.sidebar.open)::before { content: ""; position: absolute; inset: 0; z-index: 3; background: var(--overlay); animation: fade-in .2s ease-out; }
 }
+.channels .nav-list button.in-call { color: var(--ink); font-weight: 650; }
+.channels .nav-list button.in-call svg { color: var(--indicator); opacity: 1; }
+.voice-timer { margin-left: auto; color: var(--indicator); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
