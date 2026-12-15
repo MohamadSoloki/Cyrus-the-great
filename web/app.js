@@ -11,7 +11,7 @@ const paths = {
   search: '<circle cx="10.8" cy="10.8" r="5.8"/><path d="m15 15 4.5 4.5"/>',
   panel: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M14 5v14"/>',
   x: '<path d="m6 6 12 12M18 6 6 18"/>',
-  send: '<path d="m3 4 18 8-18 8 3-8-3-8Zm3 8h15"/>',
+  send: '<path d="M21 3 10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5 21 3Z"/>',
   clip: '<path d="m8 13 6-6a2 2 0 0 1 3 3l-8 8a4 4 0 0 1-6-6l9-9"/>',
   reply: '<path d="m9 10-5 5 5 5M4 15h11a4 4 0 0 0 4-4V5"/>',
   heart: '<path d="M20.5 9c0 3-4.1 5.9-8.5 9.5C7.6 14.9 3.5 12 3.5 9a4 4 0 0 1 8.5-.9A4 4 0 0 1 20.5 9Z"/>',
@@ -19,7 +19,7 @@ const paths = {
   trash: '<path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7"/>',
   server: '<rect x="4" y="5" width="16" height="6" rx="2"/><rect x="4" y="13" width="16" height="6" rx="2"/><path d="M7.5 8h.1m-.1 8h.1"/>',
   users: '<circle cx="9" cy="8" r="3"/><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m1-14a3 3 0 0 1 0 6m2 2a4 4 0 0 1 3 4v2"/>',
-  settings: '<circle cx="12" cy="12" r="3"/><path d="M4 8h3l2-2V3h6v3l2 2h3v7h-3l-2 2v3H9v-3l-2-2H4Z"/>',
+  settings: '<path d="M12.2 2h-.4a2 2 0 0 0-2 2v.2a2 2 0 0 1-1 1.7l-.4.3a2 2 0 0 1-2 0l-.2-.1a2 2 0 0 0-2.7.7l-.2.4a2 2 0 0 0 .7 2.7l.2.1a2 2 0 0 1 1 1.7v.5a2 2 0 0 1-1 1.7l-.2.1a2 2 0 0 0-.7 2.7l.2.4a2 2 0 0 0 2.7.7l.2-.1a2 2 0 0 1 2 0l.4.3a2 2 0 0 1 1 1.7v.2a2 2 0 0 0 2 2h.4a2 2 0 0 0 2-2v-.2a2 2 0 0 1 1-1.7l.4-.3a2 2 0 0 1 2 0l.2.1a2 2 0 0 0 2.7-.7l.2-.4a2 2 0 0 0-.7-2.7l-.2-.1a2 2 0 0 1-1-1.7v-.5a2 2 0 0 1 1-1.7l.2-.1a2 2 0 0 0 .7-2.7l-.2-.4a2 2 0 0 0-2.7-.7l-.2.1a2 2 0 0 1-2 0l-.4-.3a2 2 0 0 1-1-1.7V4a2 2 0 0 0-2-2Z"/><circle cx="12" cy="12" r="3"/>',
   type: '<path d="m3 17 4-10h2l4 10M5 13h6m4 0c0-2 5-2 5 0v4m0-3c-6-2-6 6 0 2"/>',
   code: '<path d="m8 6-5 6 5 6m8-12 5 6-5 6m-2-15-4 18"/>',
   eye: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
@@ -44,6 +44,10 @@ const paths = {
   update: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   bell: '<path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4l2-2Zm4 4h4"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Zm0 0v5h5"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
+  chevron_right: '<path d="m9 6 6 6-6 6"/>',
   bell_off: '<path d="m3 3 18 18M8 5a6 6 0 0 1 10 6v4m-2 2H4l2-2v-6c0-1 .2-2 .6-3M10 21h4"/>',
 };
 
@@ -894,34 +898,49 @@ function confirmDelete(thread, item) {
   [button("Cancel", "secondary", () => $("dialog").close())]);
 }
 
+function actionRow(label, symbol, action) {
+  const row = node("button", "action-row");
+  row.type = "button";
+  row.append(icon(symbol), node("span", "action-label", label), icon("chevron_right"));
+  row.addEventListener("click", action);
+  return row;
+}
+
 async function renderDetails(thread) {
   if (!current || current !== thread || $("details").hidden) return;
   const space = currentSpace();
   const about = node("section", "detail-block");
-  about.append(node("h3", "", space ? "Room topic" : thread.room.group ? "Group" : "Direct message"),
-    node("p", "", thread.room.topic || (space ? "No topic has been set." : thread.room.group ? "Only the people listed here can see this group." : `Only you and ${thread.room.name} can see this conversation.`)));
+  about.append(node("h3", "", space ? "About this room" : thread.room.group ? "About this group" : "About this chat"),
+    node("p", "detail-copy", thread.room.topic || (space ? "No topic has been set." : thread.room.group ? "Only the people listed here can see this group." : `Only you and ${thread.room.name} can see this conversation.`)));
   $("details-content").replaceChildren(about);
+  const actions = node("div", "action-list");
   if (!thread.room.voice) {
-    about.append(button("Shared files", "secondary", () => showSharedFiles(thread)), button("Scheduled messages", "secondary", showScheduled));
+    actions.append(actionRow("Shared files", "file", () => showSharedFiles(thread)), actionRow("Scheduled messages", "clock", showScheduled));
   }
+  about.append(actions);
   if (!space) {
     if (thread.room.group) groupDetails(thread, about);
-    if (thread.room.peer_id) about.append(button("View profile", "secondary", () => openProfile(thread.room.peer_id)));
+    if (thread.room.peer_id) actions.append(actionRow("View profile", "users", () => openProfile(thread.room.peer_id)));
     return;
   }
   const block = node("section", "detail-block");
-  block.append(node("h3", "", "Your access"), node("p", "", ({
-    owner: "Owner · Manage rooms, invitations, members, and exports.",
-    moderator: "Moderator · Manage rooms and invitations, and moderate messages.",
-    member: "Member · Read, post, and react in community rooms.",
+  const access = node("div", "access-line");
+  access.append(node("span", `role-chip role-${space.role}`, space.role), node("p", "detail-copy", ({
+    owner: "Manage rooms, invitations, members and exports.",
+    moderator: "Manage rooms and invitations, and moderate messages.",
+    member: "Read, post and react in community rooms.",
   })[space.role]));
-  if (canManage(space)) block.append(button("Create invitation", "secondary", () => invite(space)), button("Banned people", "secondary", () => showBans(space)));
+  block.append(node("h3", "", "Your access"), access);
+  const tools = node("div", "action-list");
+  if (canManage(space)) tools.append(actionRow("Create invitation", "link", () => invite(space)), actionRow("Banned people", "ban", () => showBans(space)));
   if (space.role === "owner") {
-    const link = node("a", "text-button", "Export community");
+    const link = node("a", "action-row");
     link.href = `/api/spaces/${space.id}/export`;
     link.download = "";
-    block.append(link);
+    link.append(icon("update"), node("span", "action-label", "Export community"));
+    tools.append(link);
   }
+  if (tools.children.length) block.append(tools);
   $("details-content").append(block);
   try {
     const members = await api(`/spaces/${space.id}/members`);
@@ -941,7 +960,7 @@ async function renderDetails(thread) {
       }
       roster.append(row);
     }
-    $("details-content").prepend(roster);
+    $("details-content").append(roster);
   } catch (error) {
     if (block.isConnected) block.append(node("p", "form-error", error.message));
   }
@@ -1187,6 +1206,7 @@ $("direct-button").addEventListener("click", directMessage);
 $("group-button").addEventListener("click", newGroup);
 $("call-button").addEventListener("click", () => joinVoice(false));
 $("nav-toggle").addEventListener("click", () => setSidebar(!$("sidebar").classList.contains("open")));
+document.querySelector(".app-layout").addEventListener("click", event => { if (event.target === event.currentTarget) setSidebar(false); });
 $("details-button").addEventListener("click", () => setDetails(!detailsOpen));
 $("close-details").addEventListener("click", () => setDetails(false));
 $("dialog-close").addEventListener("click", () => $("dialog").close());
