@@ -74,8 +74,16 @@
         </div>
         <div class="sidebar-bottom">
           <div class="voice-dock" id="voice-dock" hidden>
-            <button type="button" class="voice-return" id="voice-return"><span data-icon="speaker"></span><span id="voice-dock-label"></span></button>
-            <button type="button" class="icon-button danger" id="voice-dock-leave" aria-label="Disconnect voice" title="Disconnect voice" data-icon="phone_off"></button>
+            <div class="voice-dock-top">
+              <button type="button" class="voice-return" id="voice-return"><span data-icon="signal"></span><span class="voice-dock-text"><strong id="voice-dock-state"></strong><small id="voice-dock-label"></small></span></button>
+              <button type="button" class="icon-button danger" id="voice-dock-leave" aria-label="Disconnect voice" title="Disconnect voice" data-icon="phone_off"></button>
+            </div>
+            <div class="voice-dock-actions">
+              <button type="button" class="dock-action" id="dock-camera" data-icon="camera"></button>
+              <button type="button" class="dock-action" id="dock-share" data-icon="screen"></button>
+              <button type="button" class="dock-action" id="dock-mute" data-icon="mic"></button>
+              <button type="button" class="dock-action" id="dock-deafen" data-icon="headphones"></button>
+            </div>
           </div>
           <footer class="user-panel">
             <button id="profile-button" class="profile-button" type="button" aria-label="Your profile">

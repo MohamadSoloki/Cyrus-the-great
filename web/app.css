@@ -999,3 +999,20 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .channels .nav-list button.in-call { color: var(--ink); font-weight: 650; }
 .channels .nav-list button.in-call svg { color: var(--indicator); opacity: 1; }
 .voice-timer { margin-left: auto; color: var(--indicator); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* Voice dock under the room list: status, hang up, and four quick controls */
+.voice-dock { display: grid; gap: 8px; padding: 10px 10px 8px; align-items: stretch; }
+.voice-dock-top { display: flex; align-items: center; gap: 4px; }
+.voice-return { gap: 10px; padding: 4px 6px; border-radius: var(--r-md); color: var(--muted); }
+.voice-return:hover { background: var(--wash); }
+.voice-return > svg, .voice-return > span:first-child svg { width: 20px; height: 20px; }
+.voice-dock.connected .voice-return { color: var(--indicator); }
+.voice-dock-text { display: grid; min-width: 0; text-align: left; }
+.voice-dock-text strong { font-size: 14px; font-weight: 650; }
+.voice-dock-text small { font-size: 12px; font-weight: 500; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-dock-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.dock-action { display: grid; place-items: center; height: 34px; padding: 0; border: 0; border-radius: var(--r-md); background: var(--hover); color: var(--ink); transition: background-color .12s, transform .12s var(--ease); }
+.dock-action:hover:not(:disabled) { background: var(--selected); }
+.dock-action:disabled { opacity: .5; cursor: not-allowed; }
+#dock-mute[aria-pressed="true"], #dock-deafen[aria-pressed="true"] { background: color-mix(in srgb, #e5484d 24%, var(--hover)); color: var(--danger-ink); }
+#dock-camera[aria-pressed="true"], #dock-share[aria-pressed="true"] { background: var(--green); color: #fff; }
