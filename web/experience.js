@@ -499,7 +499,7 @@ function profileEditor(initial) {
     return {
       name: state.name.value.trim(),
       style: { pronouns: state.pronouns.value.trim(), status: state.status.value.trim(),
-        about: state.about.value.trim(), colors, frame: "none", effect: state.effect.value },
+        about: state.about.value.trim(), colors, effect: state.effect.value },
     };
   }
 

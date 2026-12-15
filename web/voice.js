@@ -88,12 +88,20 @@ function isSpeaking(meter, now) {
 
 function paintSpeaking() {
   const call = voiceCall;
-  if (!call || !call.id) return;
-  const now = performance.now();
-  voiceTiles.get("local:camera")?.container.classList.toggle("speaking", Boolean(call.tracks.mic?.enabled) && isSpeaking(call.meter, now));
-  for (const peer of call.peers.values()) {
-    voiceTiles.get(`${peer.member.id}:camera`)?.container.classList.toggle("speaking", !peer.member.media.deaf && isSpeaking(peer.meter, now));
+  const speaking = new Set();
+  if (call?.id) {
+    const now = performance.now();
+    const me = call.tracks.mic?.enabled && isSpeaking(call.meter, now);
+    voiceTiles.get("local:camera")?.container.classList.toggle("speaking", Boolean(me));
+    if (me) speaking.add(String(home.user.id));
+    for (const peer of call.peers.values()) {
+      const talking = !peer.member.media.deaf && isSpeaking(peer.meter, now);
+      voiceTiles.get(`${peer.member.id}:camera`)?.container.classList.toggle("speaking", talking);
+      if (talking) speaking.add(String(peer.member.user.id));
+    }
   }
+  // The same green ring on people in the sidebar's voice channel list (only people in your call can be heard).
+  for (const entry of document.querySelectorAll(".voice-member")) entry.classList.toggle("speaking", speaking.has(entry.dataset.user));
 }
 
 function setPushToTalk(call, down) {

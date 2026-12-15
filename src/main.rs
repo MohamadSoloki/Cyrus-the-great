@@ -173,7 +173,9 @@ async fn browser_boundary(
     }
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -195,8 +197,17 @@ fn asset(body: &'static str, content_type: &'static str) -> Response {
         .expect("static asset response")
 }
 
+fn font() -> Response {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "font/woff2")
+        .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .body(Body::from(&include_bytes!("../web/fonts/vazirmatn.woff2")[..]))
+        .expect("font response")
+}
+
 fn router(app: App) -> Router {
     Router::new()
+        .route("/fonts/vazirmatn.woff2", get(|| async { font() }))
         .route(
             "/",
             get(|| async {
