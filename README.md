@@ -145,6 +145,8 @@ cyrus --bind 127.0.0.1:8787 --origin https://chat.example.org --no-open
 
 Each user creates their own Cyrus account at that address. The configured public origin is used to validate browser requests and mark sign-in cookies Secure.
 
+The `deploy/` folder has ready-made settings for HTTPS (Caddy), voice relay (coturn), a systemd service and a checklist. Set `CYRUS_JOIN_CODE` to a private phrase of at least 8 characters so that only people who know it can create an account.
+
 Safety for a public instance:
 
 - Cyrus limits sign-in attempts (per address and per handle), new accounts (5 per address per hour) and message bursts. With an HTTPS origin on a loopback listener, it reads the client address from the last `X-Forwarded-For` entry, so make your proxy set that header.

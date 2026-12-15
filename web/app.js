@@ -148,6 +148,7 @@ let current = null;
 let selectedSpace = null;
 let detailsOpen = window.innerWidth > 820;
 let authMode = "login";
+let joinRequired = false;
 let toastTimer;
 let navRefresh = null;
 const drafts = new Map();
@@ -176,6 +177,10 @@ function changeAuth(mode) {
     $(id).setAttribute("aria-pressed", String(active));
   }
   $("name-field").hidden = !creating;
+  const join = creating && joinRequired;
+  $("join-field").hidden = !join;
+  $("auth-form").elements.join_code.disabled = !join;
+  $("auth-form").elements.join_code.required = join;
   $("auth-form").elements.name.required = creating;
   const password = $("auth-form").elements.password;
   password.autocomplete = creating ? "new-password" : "current-password";
@@ -1182,6 +1187,8 @@ function showSearch() {
   query.focus();
 }
 
+// A server started with CYRUS_JOIN_CODE only lets invited people create accounts.
+fetch("/health").then(response => response.json()).then(info => { joinRequired = Boolean(info.join_code); changeAuth(authMode); }).catch(() => {});
 $("sign-in-tab").addEventListener("click", () => changeAuth("login"));
 $("register-tab").addEventListener("click", () => changeAuth("register"));
 $("auth-form").addEventListener("submit", async event => {
