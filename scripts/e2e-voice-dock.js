@@ -16,7 +16,7 @@ const ok = (n, p, i = '') => { console.log(p ? 'PASS' : 'FAIL', n, i); if (!p) p
   ok('dock hidden before joining', await p.isHidden('#voice-dock'));
   await p.dblclick('#voice-list button'); await p.waitForSelector('#dock-mute:not([disabled])', { timeout: 10000 });
   ok('shows state and room', (await p.textContent('#voice-dock-state')) === 'Voice connected' && (await p.textContent('#voice-dock-label')) === 'lounge / Cafe', await p.textContent('#voice-dock-label'));
-  ok('four buttons in order', await p.$$eval('.voice-dock-actions button', els => els.map(e => e.id).join()) === 'dock-camera,dock-share,dock-mute,dock-deafen');
+  ok('four buttons in order', await p.$$eval('.voice-dock-actions .dock-action', els => els.map(e => e.id).join()) === 'dock-camera,dock-share,dock-mute,dock-deafen');
   await p.click('#dock-mute'); await p.waitForTimeout(400);
   ok('mute button mutes', (await p.getAttribute('#dock-mute', 'aria-pressed')) === 'true' && (await p.getAttribute('#voice-mute', 'aria-pressed')) === 'true');
   await p.click('#dock-deafen'); await p.waitForTimeout(300);
