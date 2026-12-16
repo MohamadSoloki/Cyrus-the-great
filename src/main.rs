@@ -104,6 +104,8 @@ struct App {
     limits: Arc<limit::Limiter>,
     /// Trust X-Forwarded-For: set when Cyrus listens on loopback behind an HTTPS reverse proxy.
     proxied: bool,
+    /// When set, creating an account needs this code (CYRUS_JOIN_CODE), so only invited people can join.
+    join_code: Option<Arc<str>>,
 }
 
 impl App {
@@ -324,7 +326,7 @@ async fn health(State(app): State<App>) -> impl IntoResponse {
     };
     (
         status,
-        axum::Json(json!({"status":state,"version":env!("CARGO_PKG_VERSION")})),
+        axum::Json(json!({"status":state,"version":env!("CARGO_PKG_VERSION"),"join_code":app.join_code.is_some()})),
     )
 }
 
@@ -543,6 +545,11 @@ async fn prepare(
     store::migrate(&db)?;
     #[cfg(windows)]
     update::clean_previous_staging();
+    let join_code = match std::env::var("CYRUS_JOIN_CODE") {
+        Ok(code) if code.trim().chars().count() >= 8 => Some(Arc::<str>::from(code.trim())),
+        Ok(_) => return Err("CYRUS_JOIN_CODE must have at least 8 characters.".into()),
+        Err(_) => None,
+    };
     let app = App {
         db: Arc::new(Mutex::new(db)),
         changes: broadcast::channel(256).0,
@@ -558,6 +565,7 @@ async fn prepare(
         seen: Arc::default(),
         limits: Arc::default(),
         proxied: settings.bind.ip().is_loopback() && uri.scheme_str() == Some("https"),
+        join_code,
     };
     backup::spawn(app.db.clone(), settings.data.join("backups"));
     let sender = app.clone();

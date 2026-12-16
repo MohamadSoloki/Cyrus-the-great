@@ -1,0 +1,15 @@
+# HTTPS in front of Cyrus. Browsers only allow the microphone and camera on HTTPS pages,
+# so even a server that is used on a local network needs this.
+#
+# Run with CYRUS_HOST set to the name or IP people type, for example:
+#   CYRUS_HOST=chat.example.org caddy run --config Caddyfile
+#   CYRUS_HOST=192.168.1.20     caddy run --config Caddyfile
+{$CYRUS_HOST} {
+	# Remove this line on a public domain: Caddy then gets a free certificate by itself.
+	# Keep it on a local network or an IP address: Caddy makes its own certificate authority,
+	# and each phone or computer has to trust that authority once (see README.md).
+	tls internal
+
+	# Caddy sets X-Forwarded-For and upgrades WebSockets without further settings.
+	reverse_proxy 127.0.0.1:8787
+}

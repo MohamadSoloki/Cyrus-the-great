@@ -30,6 +30,7 @@
           <button type="button" id="register-tab" aria-pressed="false">Create account</button>
         </div>
         <form id="auth-form">
+          <label id="join-field" hidden>Join code<input name="join_code" maxlength="256" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="From whoever invited you" disabled></label>
           <label id="name-field" hidden>Display name<input name="name" maxlength="50" autocomplete="nickname" placeholder="How people will see you"></label>
           <label>Handle<input name="handle" required minlength="3" maxlength="24" pattern="[A-Za-z0-9_]+" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="your_handle"></label>
           <label>Password<input type="password" name="password" required maxlength="256" autocomplete="current-password" placeholder="Your password"></label>
