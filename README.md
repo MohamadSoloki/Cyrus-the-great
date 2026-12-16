@@ -69,6 +69,7 @@ The palette catalog uses original Cyrus colors and names. REA inspection of Disc
 ### Two layouts
 
 Cyrus has two interfaces over the same accounts and chats. **Discord style** (the default) puts communities on the left with channel lists. **Telegram style** shows one chat list with folders (All, Direct and one per community), message bubbles, and on phones a full-screen chat list with a back button. Choose it under **Settings > Appearance > App layout**; the choice is saved on that device, so a phone can use one layout while a PC uses the other. In Telegram style the call bar sits across the top of the window, so the room you are in, mute, deafen and disconnect stay visible while you read any other chat.
+
 ### Attach menu on phones
 
 On a phone-width screen the paperclip opens a sheet with **Gallery** (pictures and videos), **File**, **Camera** (takes a photo in the app), **Location** and **Contact**. Location and Contact only put a map link or a person card in the message box, so you read it before you press Send. On wider screens the paperclip opens the file picker directly. Location needs HTTPS (or the Android app), and the Android app asks for the location permission the first time.
