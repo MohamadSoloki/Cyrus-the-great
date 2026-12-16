@@ -301,6 +301,58 @@ function list(id, items, key, create, emptyCopy) {
   el.replaceChildren(...(items.length ? items.map(create) : [node("p", "nav-empty", emptyCopy)]));
 }
 
+// Telegram-style layout: one list for every conversation, with folders instead of the community rail.
+let tgFolder = "all"; // "all", "direct" or a community id
+
+function tgRow(item, active) {
+  const space = home.spaces.find(entry => entry.id === item.space_id);
+  if (!space) return directRow(item, active);
+  const row = directRow({ ...item, group: true, name: item.voice ? item.name : `# ${item.name}`, space }, active);
+  row.querySelector(".dm-top .nav-label").after(node("span", "tg-space", space.name));
+  return row;
+}
+
+function tgFolderButton(item, active, unread) {
+  const el = button(item.name, `tg-folder${active ? " active" : ""}`, item.action);
+  el.title = item.name;
+  const visual = item.visual || avatar(item.name, item.id, "nav-icon");
+  el.replaceChildren(visual, node("span", "tg-folder-label", item.name));
+  if (unread) el.append(badge(unread));
+  if (active) el.setAttribute("aria-current", "true");
+  return el;
+}
+
+function renderTelegram() {
+  const unreadIn = filter => home.rooms.filter(room => !room.voice && filter(room)).reduce((sum, room) => sum + (room.unread_count || 0), 0);
+  if (tgFolder !== "all" && tgFolder !== "direct" && !home.spaces.some(space => space.id === tgFolder)) tgFolder = "all";
+  const updateReady = !$("update-button").hidden;
+  const folders = [
+    { id: "all", name: "All", visual: icon("chat"), unread: unreadIn(() => true), action: () => setFolder("all") },
+    { id: "direct", name: "Direct", visual: icon("users"), unread: unreadIn(room => room.space_id === null), action: () => setFolder("direct") },
+    ...home.spaces.map(space => ({ id: space.id, name: space.name, unread: unreadIn(room => room.space_id === space.id), action: () => setFolder(space.id) })),
+    { id: "new", name: "New", visual: icon("plus"), unread: 0, action: () => $("create-button").click(), tool: true },
+    { id: "join", name: "Join", visual: icon("enter"), unread: 0, action: () => $("join-button").click(), tool: true },
+    ...(updateReady ? [{ id: "update", name: "Update", visual: icon("update"), unread: 0, action: () => $("update-button").click(), tool: true }] : []),
+  ];
+  list("tg-folders", folders, JSON.stringify([folders.map(({ id, name, unread }) => [id, name, unread]), tgFolder]), item => {
+    const el = tgFolderButton(item, !item.tool && item.id === tgFolder, item.unread);
+    if (item.tool) el.classList.add("tool");
+    return el;
+  }, "");
+  const rooms = home.rooms
+    .filter(room => tgFolder === "all" || (tgFolder === "direct" ? room.space_id === null : room.space_id === tgFolder))
+    .sort((a, b) => (b.last?.created || 0) - (a.last?.created || 0) || b.id - a.id);
+  const active = current?.room.id;
+  const folderName = tgFolder === "all" ? "All chats" : tgFolder === "direct" ? "Direct" : home.spaces.find(space => space.id === tgFolder)?.name;
+  $("sidebar-title").textContent = folderName;
+  list("tg-list", rooms, JSON.stringify([rooms, active, tgFolder, rooms.map(room => presenceOf(room.peer_id).status)]), item => tgRow(item, active), "No chats here yet.");
+}
+
+function setFolder(id) {
+  tgFolder = id;
+  renderSidebar();
+}
+
 function renderSidebar() {
   if (!home) return;
   const space = currentSpace();
@@ -352,6 +404,27 @@ function renderSidebar() {
     list("voice-list", voiceRooms, JSON.stringify([voiceRooms, active]), roomButton, "");
   }
   list("direct-list", directs, JSON.stringify([directs, active, directs.map(room => presenceOf(room.peer_id).status)]), item => directRow(item, active), "No direct messages yet.");
+  paintLayout();
+}
+
+function paintLayout() {
+  const telegram = document.documentElement.dataset.layout === "telegram";
+  $("tg-folders").hidden = !telegram;
+  $("tg-section").hidden = !telegram;
+  if (telegram) $("switch-button").hidden = false;
+  if (telegram) {
+    for (const id of ["direct-section", "room-section", "voice-section"]) $(id).hidden = true;
+    renderTelegram();
+    if (!current) setSidebar(true); // On phones the chat list is the home screen.
+  }
+  // The call bar sits above everything in the Telegram layout so it shows next to any chat.
+  const dock = $("voice-dock");
+  const slot = telegram ? $("workspace") : document.querySelector(".sidebar-bottom");
+  if (dock.parentElement !== slot) {
+    if (telegram) slot.insertBefore(dock, slot.querySelector(".app-layout"));
+    else slot.prepend(dock);
+  }
+  $("nav-toggle").replaceChildren(icon(telegram ? "chevron_right" : "menu"));
 }
 
 function setSidebar(open) {
@@ -670,6 +743,7 @@ function messageRow(thread, item, grouped) {
     actions.append(button(item.pinned ? "Unpin message" : "Pin message", "small-icon", () => pinMessage(thread, item), "pin"));
   }
   const own = item.user.id === home.user.id;
+  entry.classList.toggle("own", own);
   if (own) actions.append(button("Edit message", "small-icon", () => setContext("edit", item), "edit"));
   if (own || canManage(currentSpace())) actions.append(button("Delete message", "small-icon", () => confirmDelete(thread, item), "trash"));
   const user = item.user.id === home.user.id ? home.user : item.user;

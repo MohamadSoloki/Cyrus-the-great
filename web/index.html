@@ -53,6 +53,7 @@
           <button class="rail-button rail-action" id="join-button" type="button" aria-label="Join a community" title="Join a community" data-icon="enter"></button>
           <button class="rail-button rail-action update-button" id="update-button" type="button" aria-label="Cyrus updates" title="Cyrus updates" data-icon="update" hidden></button>
         </nav>
+        <nav class="tg-folders" id="tg-folders" aria-label="Chat folders" hidden></nav>
         <div class="channels">
           <div class="sidebar-head">
             <h2 id="sidebar-title">Direct messages</h2>
@@ -66,6 +67,9 @@
             <section id="voice-section" aria-labelledby="voice-heading" hidden>
               <div class="nav-heading"><h3 id="voice-heading">Voice channels</h3></div>
               <div class="nav-list" id="voice-list"></div>
+            </section>
+            <section id="tg-section" aria-label="Chats" hidden>
+              <div class="nav-list" id="tg-list"></div>
             </section>
             <section id="direct-section" aria-labelledby="direct-heading">
               <div class="nav-heading"><h3 id="direct-heading">Direct messages</h3><button class="small-icon" id="contact-button" aria-label="Find people by phone" title="Find people by phone" data-icon="address_book"></button><button class="small-icon" id="group-button" aria-label="New group" title="New group" data-icon="users"></button><button class="small-icon" id="direct-button" aria-label="New direct message" title="New direct message" data-icon="plus"></button></div>
