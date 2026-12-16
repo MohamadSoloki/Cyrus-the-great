@@ -533,11 +533,6 @@ dialog::backdrop { background: var(--overlay); }
 @media (prefers-reduced-motion: reduce) {
   .identity-banner::after { animation: none !important; }
 }
-.update-button { flex: 0 0 auto; color: var(--muted); }
-.update-button.update-ready {
-  color: var(--selected-ink); background: var(--selected); border-color: var(--selected-border);
-}
-.update-button.update-ready:hover { color: var(--primary-ink); background: var(--green); border-color: var(--green); }
 .update-heading { display: flex; gap: 12px; align-items: center; }
 .update-heading strong { color: var(--ink); font-size: 15px; }
 .update-symbol { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 auto; border-radius: 10px; background: var(--tint); color: var(--muted); }
@@ -1102,3 +1097,20 @@ dialog.sheet[open] { animation: sheet-up .22s var(--ease); }
 .contact-list { display: flex; flex-direction: column; gap: 2px; }
 .contact-row { width: 100%; justify-content: flex-start; }
 @media (prefers-reduced-motion: reduce) { dialog.sheet[open] { animation: none; } }
+
+/* Update prompt: the primary button carries the theme accent, Later stays quiet */
+.update-dialog .update-now { min-width: 120px; }
+
+/* Telegram layout extras: three-dot menu, chat row flags, draggable list border */
+#more-button, .list-resizer { display: none; }
+:root[data-layout="telegram"] #more-button { display: grid; }
+:root[data-layout="telegram"] :is(#mute-button, #details-button) { display: none; }
+.menu-item .menu-more { float: right; margin-left: 18px; opacity: .7; }
+.tg-flags { display: inline-flex; gap: 4px; margin-left: auto; padding-left: 6px; color: var(--quiet); }
+.tg-flags svg { width: 14px; height: 14px; }
+@media (min-width: 601px) {
+  :root[data-layout="telegram"] .app-layout { grid-template-columns: var(--list-width, 312px) minmax(0, 1fr) auto; }
+  :root[data-layout="telegram"] .list-resizer { display: block; position: absolute; z-index: 5; top: 0; bottom: 0; left: calc(var(--list-width, 312px) - 3px); width: 7px; cursor: col-resize; touch-action: none; }
+  .list-resizer::after { content: ""; position: absolute; inset: 0 3px; background: transparent; transition: background .12s; }
+  .list-resizer:hover::after, .list-resizer.dragging::after, .list-resizer:focus-visible::after { background: var(--green); }
+}

@@ -48,6 +48,9 @@ const paths = {
   photocam: '<path d="M4 8h3l2-3h6l2 3h3v11H4V8Z"/><circle cx="12" cy="13" r="3.5"/>',
   place: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.800-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
   person: '<circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/>',
+  more: '<circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>',
+  archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Zm0 0v5h5"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
@@ -206,7 +209,6 @@ function showAuth() {
   outgoing.clear();
   if ($("dialog").open) $("dialog").close();
   $("workspace").hidden = true;
-  $("update-button").hidden = true;
   $("auth").hidden = false;
   $("auth-form").reset();
   changeAuth("login");
@@ -308,12 +310,81 @@ function list(id, items, key, create, emptyCopy) {
 // Telegram-style layout: one list for every conversation, with folders instead of the community rail.
 let tgFolder = "all"; // "all", "direct" or a community id
 
+// Pinned, archived and custom folders for the Telegram layout. They are kept on this device, like muted rooms.
+function chatPrefs() {
+  const saved = storedJson(`cyrus.chats.${home.user.id}`, {});
+  return { pinned: saved.pinned || [], archived: saved.archived || [], folders: saved.folders || [] };
+}
+
+function saveChatPrefs(prefs) {
+  prefs.folders = prefs.folders.filter(folder => folder.rooms.length);
+  storeJson(`cyrus.chats.${home.user.id}`, prefs);
+  renderSidebar();
+}
+
+const toggled = (list, id) => (list.includes(id) ? list.filter(item => item !== id) : [...list, id]);
+
 function tgRow(item, active) {
   const space = home.spaces.find(entry => entry.id === item.space_id);
-  if (!space) return directRow(item, active);
-  const row = directRow({ ...item, group: true, name: item.voice ? item.name : `# ${item.name}`, space }, active);
-  row.querySelector(".dm-top .nav-label").after(node("span", "tg-space", space.name));
+  const row = space ? directRow({ ...item, group: true, name: item.voice ? item.name : `# ${item.name}`, space }, active) : directRow(item, active);
+  if (space) row.querySelector(".dm-top .nav-label").after(node("span", "tg-space", space.name));
+  const flags = node("span", "tg-flags");
+  if (mutedRooms().has(item.id)) flags.append(icon("bell_off"));
+  if (chatPrefs().pinned.includes(item.id)) flags.append(icon("pin"));
+  if (flags.childElementCount) row.querySelector(".dm-bottom").append(flags);
+  row.addEventListener("contextmenu", event => { event.preventDefault(); showChatMenu(event.clientX, event.clientY, item); });
   return row;
+}
+
+function showChatMenu(x, y, room) {
+  const prefs = chatPrefs();
+  const { menu, add } = contextMenu();
+  const archived = prefs.archived.includes(room.id);
+  add(archived ? "Unarchive" : "Archive", () => saveChatPrefs({ ...prefs, archived: toggled(prefs.archived, room.id) }));
+  add(prefs.pinned.includes(room.id) ? "Unpin" : "Pin", () => saveChatPrefs({ ...prefs, pinned: toggled(prefs.pinned, room.id) }));
+  add(mutedRooms().has(room.id) ? "Unmute" : "Mute", () => toggleMute(room.id));
+  if (room.unread_count && room.last) {
+    add("Mark as read", async () => {
+      try { await api(`/rooms/${room.id}/read`, "POST", { through: room.last.id }); await refreshHome(); }
+      catch (error) { toast(error.message); }
+    });
+  }
+  const folder = button("Add to folder", "menu-item", () => folderMenu(menu, room));
+  folder.setAttribute("role", "menuitem");
+  folder.append(node("span", "menu-more", "›"));
+  menu.append(folder);
+  if (room.group && room.space_id === null) {
+    add("Leave group", () => formDialog("Leave group?", [], "Leave group", async () => {
+      await api(`/rooms/${room.id}/leave`, "POST", {});
+      await refreshHome();
+    }, "You will stop receiving this group's messages. Someone in the group can add you again.", [button("Cancel", "secondary", () => $("dialog").close())]), "danger");
+  }
+  openContextMenu(menu, x, y);
+}
+
+// "Add to folder" swaps the menu's entries for the folders; a checked folder removes the chat again.
+function folderMenu(menu, room) {
+  const prefs = chatPrefs();
+  const change = folders => { closeUserMenu(); saveChatPrefs({ ...prefs, folders }); };
+  const entries = prefs.folders.map(folder => {
+    const inside = folder.rooms.includes(room.id);
+    const entry = button(folder.name, "menu-item", () => change(prefs.folders.map(other => (other.id === folder.id ? { ...other, rooms: toggled(other.rooms, room.id) } : other))));
+    entry.setAttribute("role", "menuitemcheckbox");
+    entry.setAttribute("aria-checked", String(inside));
+    if (inside) entry.append(node("span", "menu-more", "✓"));
+    return entry;
+  });
+  const create = button("New folder…", "menu-item", () => {
+    closeUserMenu();
+    formDialog("New folder", [{ label: "Name", name: "name", max: 24 }], "Create", async values => {
+      const name = values.name.trim();
+      if (!name) throw new Error("Enter a folder name.");
+      saveChatPrefs({ ...prefs, folders: [...prefs.folders, { id: `f${Date.now()}`, name, rooms: [room.id] }] });
+    });
+  });
+  create.setAttribute("role", "menuitem");
+  menu.replaceChildren(...entries, create);
+  entries[0]?.focus() ?? create.focus();
 }
 
 function tgFolderButton(item, active, unread) {
@@ -327,29 +398,41 @@ function tgFolderButton(item, active, unread) {
 }
 
 function renderTelegram() {
-  const unreadIn = filter => home.rooms.filter(room => !room.voice && filter(room)).reduce((sum, room) => sum + (room.unread_count || 0), 0);
-  if (tgFolder !== "all" && tgFolder !== "direct" && !home.spaces.some(space => space.id === tgFolder)) tgFolder = "all";
-  const updateReady = !$("update-button").hidden;
+  const prefs = chatPrefs();
+  const unreadIn = filter => home.rooms.filter(room => !room.voice && !prefs.archived.includes(room.id) && filter(room)).reduce((sum, room) => sum + (room.unread_count || 0), 0);
+  const customFolders = prefs.folders.map(folder => ({ id: folder.id, name: folder.name, visual: icon("folder"), unread: unreadIn(room => folder.rooms.includes(room.id)), action: () => setFolder(folder.id) }));
+  const archive = prefs.archived.length ? [{ id: "archive", name: "Archive", visual: icon("archive"), unread: 0, action: () => setFolder("archive") }] : [];
+  if (!["all", "direct", "archive"].includes(tgFolder) && !home.spaces.some(space => space.id === tgFolder) && !prefs.folders.some(folder => folder.id === tgFolder)) tgFolder = "all";
+  if (tgFolder === "archive" && !archive.length) tgFolder = "all";
   const folders = [
     { id: "all", name: "All", visual: icon("chat"), unread: unreadIn(() => true), action: () => setFolder("all") },
     { id: "direct", name: "Direct", visual: icon("users"), unread: unreadIn(room => room.space_id === null), action: () => setFolder("direct") },
     ...home.spaces.map(space => ({ id: space.id, name: space.name, unread: unreadIn(room => room.space_id === space.id), action: () => setFolder(space.id) })),
+    ...customFolders,
+    ...archive,
     { id: "new", name: "New", visual: icon("plus"), unread: 0, action: () => $("create-button").click(), tool: true },
     { id: "join", name: "Join", visual: icon("enter"), unread: 0, action: () => $("join-button").click(), tool: true },
-    ...(updateReady ? [{ id: "update", name: "Update", visual: icon("update"), unread: 0, action: () => $("update-button").click(), tool: true }] : []),
   ];
   list("tg-folders", folders, JSON.stringify([folders.map(({ id, name, unread }) => [id, name, unread]), tgFolder]), item => {
     const el = tgFolderButton(item, !item.tool && item.id === tgFolder, item.unread);
     if (item.tool) el.classList.add("tool");
     return el;
   }, "");
-  const rooms = home.rooms
-    .filter(room => tgFolder === "all" || (tgFolder === "direct" ? room.space_id === null : room.space_id === tgFolder))
-    .sort((a, b) => (b.last?.created || 0) - (a.last?.created || 0) || b.id - a.id);
+  const inFolder = room => {
+    if (tgFolder === "archive") return prefs.archived.includes(room.id);
+    if (prefs.archived.includes(room.id)) return false;
+    if (tgFolder === "all") return true;
+    if (tgFolder === "direct") return room.space_id === null;
+    const custom = prefs.folders.find(folder => folder.id === tgFolder);
+    return custom ? custom.rooms.includes(room.id) : room.space_id === tgFolder;
+  };
+  const rank = room => { const place = prefs.pinned.indexOf(room.id); return place < 0 ? Infinity : place; };
+  const rooms = home.rooms.filter(inFolder)
+    .sort((a, b) => rank(a) - rank(b) || (b.last?.created || 0) - (a.last?.created || 0) || b.id - a.id);
   const active = current?.room.id;
-  const folderName = tgFolder === "all" ? "All chats" : tgFolder === "direct" ? "Direct" : home.spaces.find(space => space.id === tgFolder)?.name;
+  const folderName = { all: "All chats", direct: "Direct", archive: "Archive" }[tgFolder] || prefs.folders.find(folder => folder.id === tgFolder)?.name || home.spaces.find(space => space.id === tgFolder)?.name;
   $("sidebar-title").textContent = folderName;
-  list("tg-list", rooms, JSON.stringify([rooms, active, tgFolder, rooms.map(room => presenceOf(room.peer_id).status)]), item => tgRow(item, active), "No chats here yet.");
+  list("tg-list", rooms, JSON.stringify([rooms, active, tgFolder, prefs, [...mutedRooms()], rooms.map(room => presenceOf(room.peer_id).status)]), item => tgRow(item, active), "No chats here yet.");
 }
 
 function setFolder(id) {
@@ -1295,6 +1378,44 @@ $("call-button").addEventListener("click", () => joinVoice(false));
 $("nav-toggle").addEventListener("click", () => setSidebar(!$("sidebar").classList.contains("open")));
 document.querySelector(".app-layout").addEventListener("click", event => { if (event.target === event.currentTarget) setSidebar(false); });
 $("details-button").addEventListener("click", () => setDetails(!detailsOpen));
+
+// Telegram layout: details and the notification switch live behind a three-dot button.
+$("more-button").addEventListener("click", () => {
+  if (!current) return;
+  const box = $("more-button").getBoundingClientRect();
+  const { menu, add } = contextMenu();
+  add(detailsOpen ? "Hide details" : "Conversation details", () => setDetails(!detailsOpen));
+  add(mutedRooms().has(current.room.id) ? "Unmute notifications" : "Mute notifications", () => toggleMute(current.room.id));
+  openContextMenu(menu, box.right - 210, box.bottom + 4);
+});
+
+// Telegram layout: drag the border between the chat list and the chat to size the list. The width is kept on this device.
+const listWidth = { min: 260, max: 560, key: "cyrus.listwidth" };
+function setListWidth(width, save = true) {
+  const room = innerWidth - 420 - ($("details").hidden ? 0 : $("details").offsetWidth);
+  const value = Math.round(Math.max(listWidth.min, Math.min(listWidth.max, room, width)));
+  document.documentElement.style.setProperty("--list-width", `${value}px`);
+  $("list-resizer").setAttribute("aria-valuenow", String(value));
+  if (save) storeJson(listWidth.key, value);
+}
+setListWidth(storedJson(listWidth.key, 312), false);
+$("list-resizer").addEventListener("pointerdown", event => {
+  event.preventDefault();
+  const handle = event.currentTarget;
+  handle.setPointerCapture(event.pointerId);
+  handle.classList.add("dragging");
+  const left = $("workspace").querySelector(".app-layout").getBoundingClientRect().left;
+  const move = move => setListWidth(move.clientX - left);
+  const stop = () => { handle.classList.remove("dragging"); handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", stop); handle.removeEventListener("pointercancel", stop); };
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", stop);
+  handle.addEventListener("pointercancel", stop);
+});
+$("list-resizer").addEventListener("dblclick", () => setListWidth(312));
+$("list-resizer").addEventListener("keydown", event => {
+  const step = { ArrowLeft: -16, ArrowRight: 16 }[event.key];
+  if (step) { event.preventDefault(); setListWidth(Number($("list-resizer").getAttribute("aria-valuenow")) + step); }
+});
 $("close-details").addEventListener("click", () => setDetails(false));
 $("dialog-close").addEventListener("click", () => $("dialog").close());
 $("search-button").addEventListener("click", showSearch);

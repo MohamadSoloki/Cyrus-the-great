@@ -44,6 +44,7 @@
   <div id="workspace" class="workspace" hidden>
     <button id="nav-toggle" class="icon-button mobile-nav" type="button" aria-label="Show conversations" aria-controls="sidebar" aria-expanded="false" data-icon="menu"></button>
     <div class="app-layout">
+        <div id="list-resizer" class="list-resizer" role="separator" aria-orientation="vertical" aria-label="Resize chat list" aria-valuemin="260" aria-valuemax="560" aria-valuenow="312" tabindex="0"></div>
       <aside class="sidebar" id="sidebar" aria-label="Conversations">
         <nav class="rail" aria-label="Communities">
           <button class="rail-button rail-home" id="home-button" type="button" aria-label="Direct messages" title="Direct messages"><img src="/cyrus.svg" alt="" width="48" height="48"></button>
@@ -51,7 +52,6 @@
           <div class="nav-list" id="space-list"></div>
           <button class="rail-button rail-action" id="create-button" type="button" aria-label="Create community" title="Create community" data-icon="plus"></button>
           <button class="rail-button rail-action" id="join-button" type="button" aria-label="Join a community" title="Join a community" data-icon="enter"></button>
-          <button class="rail-button rail-action update-button" id="update-button" type="button" aria-label="Cyrus updates" title="Cyrus updates" data-icon="update" hidden></button>
         </nav>
         <nav class="tg-folders" id="tg-folders" aria-label="Chat folders" hidden></nav>
         <div class="channels">
@@ -120,6 +120,7 @@
               <button id="call-button" class="icon-button" type="button" aria-label="Start a call" title="Start a call" data-icon="speaker" hidden></button>
               <button id="lock-button" class="icon-button" type="button" aria-label="Encryption" title="Encryption" hidden></button>
               <button id="mute-button" class="icon-button" type="button" aria-pressed="false" aria-label="Mute notifications" title="Mute notifications"></button>
+              <button id="more-button" class="icon-button" type="button" aria-label="More" title="More" aria-haspopup="menu" data-icon="more"></button>
               <button id="details-button" class="icon-button" type="button" aria-expanded="true" aria-controls="details" aria-label="Conversation details" title="Conversation details" data-icon="panel"></button>
             </div>
           </header>

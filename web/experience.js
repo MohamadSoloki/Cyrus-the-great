@@ -569,6 +569,7 @@ async function showSettings(tab, saved) {
       tabs[key] = button(name, "settings-tab", () => select(key));
       navigation.append(tabs[key]);
     }
+    if (updateInfo && updateInfo.state !== "disabled") navigation.append(button("Cyrus updates", "settings-tab", showUpdate));
     navigation.append(button("Sign out", "settings-tab signout-button", async () => {
       try { await api("/logout", "POST", {}); showAuth(); }
       catch (error) { toast(error.message); }
@@ -731,7 +732,6 @@ function initExperience() {
   applyAppearance();
   systemDark.addEventListener("change", () => { if (appearance.theme === "system") applyAppearance(); });
   $("dialog").addEventListener("close", clearPreviews);
-  $("update-button").addEventListener("click", showUpdate);
   setInterval(() => { if (!document.hidden) refreshUpdate(); }, 5 * 60 * 1000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshUpdate(); });
   $("format-toggle").addEventListener("click", () => {
@@ -769,14 +769,22 @@ let updateInfo = null;
 let updateRequest = null;
 let applyingUpdate = false;
 
+// A new version opens a prompt once per launch; closing the app and opening it again asks again.
+let updatePrompted = false;
+
 function updateIndicator(info) {
-  const control = $("update-button");
-  control.hidden = !home || !info || info.state === "disabled";
-  const ready = info?.state === "available";
-  const caption = ready ? `Update to Cyrus ${info.version} and restart` : "Cyrus updates";
-  control.classList.toggle("update-ready", ready);
-  control.setAttribute("aria-label", caption);
-  control.title = caption;
+  if (!home || info?.state !== "available" || updatePrompted || applyingUpdate || $("dialog").open) return;
+  updatePrompted = true;
+  const head = node("div", "update-heading");
+  const visual = node("span", "update-symbol ready");
+  visual.append(icon("update"));
+  const titles = node("div");
+  titles.append(node("strong", "", `Cyrus ${info.version} is ready`), node("p", "update-version", `Installed version ${info.current}`));
+  head.append(visual, titles);
+  const copy = node("p", "update-copy", "Cyrus will download the verified package and restart. Your accounts and messages stay on this device.");
+  const actions = node("div", "dialog-buttons");
+  actions.append(button("Later", "secondary", () => $("dialog").close()), button("Update now", "primary update-now", () => installUpdate(info)));
+  dialog("Update available", [head, copy, actions], "update-dialog");
 }
 
 async function refreshUpdate(force = false) {
@@ -908,6 +916,43 @@ async function mentionUser(user) {
   box.focus();
 }
 
+// Floating menu at a point: stays inside the window, moves with the arrow keys, closes on Escape, outside click or blur.
+function openContextMenu(menu, x, y) {
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  document.body.append(menu);
+  const box = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - box.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, innerHeight - box.height - 4))}px`;
+  menu.querySelector("button")?.focus();
+  const close = event => {
+    if (event.type === "keydown" && event.key !== "Escape") {
+      const items = [...menu.querySelectorAll("button")];
+      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+      if (step) { event.preventDefault(); items[(items.indexOf(document.activeElement) + step + items.length) % items.length]?.focus(); }
+      return;
+    }
+    if ((event.type === "pointerdown" && menu.contains(event.target)) || (event.type === "blur" && event.target !== window)) return;
+    closeUserMenu();
+    for (const name of ["pointerdown", "keydown", "resize", "blur"]) removeEventListener(name, close, true);
+  };
+  for (const name of ["pointerdown", "keydown", "resize", "blur"]) addEventListener(name, close, true);
+}
+
+// A menu with an add(label, action, className) helper; actions close the menu first.
+function contextMenu() {
+  closeUserMenu();
+  const menu = node("div", "context-menu");
+  menu.setAttribute("role", "menu");
+  const add = (label, action, className = "") => {
+    const entry = button(label, `menu-item ${className}`, () => { closeUserMenu(); action(); });
+    entry.setAttribute("role", "menuitem");
+    menu.append(entry);
+    return entry;
+  };
+  return { menu, add };
+}
+
 async function showUserMenu(x, y, user, space) {
   closeUserMenu();
   const self = user.id === home.user.id;
@@ -944,23 +989,5 @@ async function showUserMenu(x, y, user, space) {
     menu.append(row);
   }
   if (member) add("Roles and permissions", () => manageMember(space, member), "danger");
-  menu.style.left = `${x}px`;
-  menu.style.top = `${y}px`;
-  document.body.append(menu);
-  const box = menu.getBoundingClientRect();
-  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - box.width - 4))}px`;
-  menu.style.top = `${Math.max(4, Math.min(y, innerHeight - box.height - 4))}px`;
-  menu.querySelector("button")?.focus();
-  const close = event => {
-    if (event.type === "keydown" && event.key !== "Escape") {
-      const items = [...menu.querySelectorAll("button")];
-      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-      if (step) { event.preventDefault(); items[(items.indexOf(document.activeElement) + step + items.length) % items.length]?.focus(); }
-      return;
-    }
-    if ((event.type === "pointerdown" && menu.contains(event.target)) || (event.type === "blur" && event.target !== window)) return;
-    closeUserMenu();
-    for (const name of ["pointerdown", "keydown", "resize", "blur"]) removeEventListener(name, close, true);
-  };
-  for (const name of ["pointerdown", "keydown", "resize", "blur"]) addEventListener(name, close, true);
+  openContextMenu(menu, x, y);
 }
