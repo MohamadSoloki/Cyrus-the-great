@@ -44,6 +44,10 @@ const paths = {
   update: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   bell: '<path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4l2-2Zm4 4h4"/>',
+  photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+  photocam: '<path d="M4 8h3l2-3h6l2 3h3v11H4V8Z"/><circle cx="12" cy="13" r="3.5"/>',
+  place: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.800-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
+  person: '<circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Zm0 0v5h5"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
@@ -1298,7 +1302,90 @@ $("older-button").addEventListener("click", () => { if (current) olderMessages(c
 $("cancel-context").addEventListener("click", clearContext);
 $("timeline").addEventListener("scroll", () => { if (current) scheduleRead(current); });
 $("composer").addEventListener("submit", sendMessage);
-$("attach-button").addEventListener("click", () => $("attachment-input").click());
+// On phones the paperclip opens a sheet of attachment kinds; on larger screens it opens the file picker directly.
+function pickFile(accept) {
+  $("attachment-input").accept = accept;
+  $("attachment-input").click();
+}
+
+function draftText(text) {
+  const field = $("compose-text");
+  field.value = field.value ? `${field.value}\n${text}` : text;
+  field.dispatchEvent(new Event("input"));
+  field.focus();
+}
+
+function sharePlace() {
+  if (!navigator.geolocation) { toast("This device cannot share a location."); return; }
+  toast("Finding your location…");
+  navigator.geolocation.getCurrentPosition(({ coords }) => {
+    const lat = coords.latitude.toFixed(5), lon = coords.longitude.toFixed(5);
+    draftText(`📍 https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=16/${lat}/${lon}`);
+  }, () => toast("Allow location access to share where you are."), { enableHighAccuracy: true, timeout: 15000 });
+}
+
+function takePhoto() {
+  if (!navigator.mediaDevices) { toast("This device cannot open the camera."); return; }
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then(stream => {
+    const video = node("video", "camera-preview");
+    video.srcObject = stream;
+    video.muted = true;
+    video.playsInline = true;
+    video.play();
+    const stop = () => stream.getTracks().forEach(track => track.stop());
+    $("dialog").addEventListener("close", stop, { once: true });
+    const shoot = button("Take photo", "primary", () => {
+      const canvas = node("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d").drawImage(video, 0, 0);
+      canvas.toBlob(blob => {
+        $("dialog").close();
+        if (blob) attachFile(new File([blob], `photo-${Date.now()}.jpg`, { type: "image/jpeg" }));
+      }, "image/jpeg", 0.9);
+    });
+    const actions = node("div", "dialog-buttons");
+    actions.append(shoot);
+    dialog("Camera", [video, actions]);
+  }, () => toast("Allow camera access to take a photo."));
+}
+
+async function shareContact() {
+  const people = home.rooms.filter(room => room.space_id === null && !room.group && room.peer_id);
+  if (!people.length) { toast("Start a direct chat first, then you can share that person."); return; }
+  const rows = people.map(room => button(room.name, "secondary contact-row", async () => {
+    try {
+      const { user } = await api(`/profiles/${room.peer_id}`);
+      $("dialog").close();
+      draftText(`👤 ${user.name} · @${user.handle}`);
+    } catch { toast("Could not load that contact."); }
+  }));
+  const list = node("div", "contact-list");
+  list.append(...rows);
+  dialog("Share a contact", [list]);
+}
+
+function attachSheet() {
+  const choices = [
+    ["Gallery", "photo", () => pickFile("image/*,video/*")],
+    ["File", "file", () => pickFile("")],
+    ["Camera", "photocam", takePhoto],
+    ["Location", "place", sharePlace],
+    ["Contact", "person", shareContact],
+  ];
+  const grid = node("div", "attach-grid");
+  for (const [label, symbol, action] of choices) {
+    const choice = button(label, "attach-choice", () => { $("dialog").close(); action(); });
+    choice.replaceChildren(icon(symbol), node("span", "", label));
+    grid.append(choice);
+  }
+  dialog("Attach", [grid], "sheet");
+}
+
+$("attach-button").addEventListener("click", () => {
+  if (matchMedia("(max-width: 600px)").matches) attachSheet();
+  else pickFile("");
+});
 function attachFile(file) {
   if (!current || !file || current.context?.type === "edit") return;
   $("composer-error").textContent = "";

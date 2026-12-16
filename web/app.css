@@ -1089,3 +1089,16 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
   .tg-folder.tool .tg-folder-label { display: none; }
   :root[data-layout="telegram"] .message-body { max-width: 86%; }
 }
+
+/* Attach sheet (phones) and its camera and contact dialogs */
+.attach-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding-bottom: 6px; }
+.attach-choice { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 4px 12px; border: 0; border-radius: var(--r-lg); background: transparent; color: var(--ink); font-size: 13px; font-weight: 560; }
+.attach-choice svg { width: 44px; height: 44px; padding: 10px; border-radius: 50%; background: var(--green); color: var(--primary-ink); }
+.attach-choice:active { background: var(--hover); }
+dialog.sheet { margin: auto auto 0; width: 100vw; max-width: none; border-radius: 20px 20px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+dialog.sheet[open] { animation: sheet-up .22s var(--ease); }
+@keyframes sheet-up { from { transform: translateY(40px); opacity: 0; } }
+.camera-preview { display: block; width: 100%; max-height: 55dvh; border-radius: var(--r-md); background: #000; object-fit: cover; }
+.contact-list { display: flex; flex-direction: column; gap: 2px; }
+.contact-row { width: 100%; justify-content: flex-start; }
+@media (prefers-reduced-motion: reduce) { dialog.sheet[open] { animation: none; } }
