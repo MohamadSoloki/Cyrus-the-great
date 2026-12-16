@@ -335,12 +335,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .conversation, .composer-wrap { background: var(--paper); }
 .thread-header { background: var(--paper); }
 @supports (color: color-mix(in srgb, white, black)) {
+  /* Surfaces take their hue from the palette's first color, so no palette shows a foreign tint. */
   :root[data-tone="light"][data-palette] {
-    --muted: #385149; --quiet: #385049;
+    --muted: color-mix(in srgb, var(--palette-accent) 12%, #363a42); --quiet: color-mix(in srgb, var(--palette-accent) 12%, #3b3f47);
   }
   :root[data-tone="dark"][data-palette] {
-    --shell: #14191c; --paper: #171d21; --tint: #222c30; --line: #364448;
-    --muted: #c0d0c8; --quiet: #b7cac1;
+    --shell: color-mix(in srgb, var(--palette-accent) 9%, #0b0c10);
+    --paper: color-mix(in srgb, var(--palette-accent) 12%, #101217);
+    --tint: color-mix(in srgb, var(--palette-accent) 15%, #181b22);
+    --line: color-mix(in srgb, var(--palette-accent) 20%, #2a2e36);
+    --hover: color-mix(in srgb, var(--palette-accent) 18%, #262a32);
+    --selected: color-mix(in srgb, var(--palette-accent) 24%, #30343d);
+    --muted: color-mix(in srgb, var(--palette-accent) 8%, #cdd0d8);
+    --quiet: color-mix(in srgb, var(--palette-accent) 8%, #b3b7c1);
   }
   :root[data-palette] .workspace { background: var(--palette-background); }
   :root[data-palette] .conversation {
@@ -1035,6 +1042,7 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 
 /* Message bubbles */
 :root[data-layout="telegram"] .timeline { background: var(--tint); }
+:root[data-layout="telegram"][data-palette] :is(.timeline, .composer-wrap) { background: color-mix(in srgb, var(--tint) 55%, transparent); }
 :root[data-layout="telegram"] .message { padding: 2px 8px; border-radius: 0; background: none; }
 :root[data-layout="telegram"] .message:hover, :root[data-layout="telegram"] .message:focus-within { background: none; }
 :root[data-layout="telegram"] .message-body { flex: 0 1 auto; max-width: min(560px, 82%); padding: 6px 12px 7px; border-radius: 4px 18px 18px 18px; background: var(--paper); box-shadow: 0 1px 1px #0002; }
@@ -1100,6 +1108,8 @@ dialog.sheet[open] { animation: sheet-up .22s var(--ease); }
 
 /* Update prompt: the primary button carries the theme accent, Later stays quiet */
 .update-dialog .update-now { min-width: 120px; }
+:root[data-palette][data-tone="dark"] .update-dialog .update-now { background: color-mix(in srgb, var(--palette-accent) 60%, #fff); color: #0b0c10; }
+:root[data-palette][data-tone="light"] .update-dialog .update-now { background: color-mix(in srgb, var(--palette-accent) 70%, #000); color: #fff; }
 
 /* Telegram layout extras: three-dot menu, chat row flags, draggable list border */
 #more-button, .list-resizer { display: none; }
