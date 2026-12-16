@@ -133,6 +133,8 @@ function voiceControls() {
   $("voice-share").addEventListener("click", toggleShare);
   $("voice-leave").addEventListener("click", () => leaveVoice());
   $("voice-dock-leave").addEventListener("click", () => leaveVoice());
+  // The call bar controls are shortcuts to the stage controls, so state and rules stay in one place.
+  for (const [dock, stage] of [["voice-dock-mute", "voice-mute"], ["voice-dock-deafen", "voice-deafen"]]) $(dock).addEventListener("click", () => $(stage).click());
   $("voice-return").addEventListener("click", () => { if (voiceCall) openRoom(voiceCall.room.id); });
   $("voice-enable-audio").addEventListener("click", () => {
     if (!voiceCall) return;
@@ -765,6 +767,13 @@ function paintVoice() {
   const call = voiceCall;
   $("voice-dock").hidden = !call;
   $("voice-dock-label").textContent = call ? `${call.room.name} · ${call.state}` : "";
+  if (call) {
+    // The call bar paints from the call itself because the stage is hidden while you read another chat.
+    const live = Boolean(call.tracks.mic) && !call.muted && !call.deaf;
+    voiceControl("voice-dock-mute", live ? "Mute microphone" : "Unmute microphone", !live, live ? "mic" : "mic_off");
+    voiceControl("voice-dock-deafen", call.deaf ? "Undeafen" : "Deafen", call.deaf);
+    $("voice-dock-mute").disabled = call.micPending || call.deaf;
+  }
   const room = current?.room;
   // Voice rooms always show the stage; a direct or group chat shows it only while a call is live.
   const direct = Boolean(room) && room.space_id === null;

@@ -66,6 +66,10 @@ Open **User settings → Appearance** to select Dark (default), Light, Ash, Onyx
 
 The palette catalog uses original Cyrus colors and names. REA inspection of Discord's public web bundle `web.3d274ae2dd08b124.js` found 24 built-in gradient definitions. Cyrus includes a palette for each, plus Ocean Drive for the documented seasonal pink and blue style. The official overview advertises 28 additional themes without naming them all. [Discord appearance guide](https://support.discord.com/hc/en-us/articles/207260127-How-to-Change-Discord-Color-Themes-and-Customize-Appearance-Settings) · [Discord theme overview](https://discord.com/blog/bring-your-vibe-to-discord-with-new-themes-in-nitro) · [Seasonal theme announcement](https://discord.com/blog/vice-city-theme-available-in-discord)
 
+### Two layouts
+
+Cyrus has two interfaces over the same accounts and chats. **Discord style** (the default) puts communities on the left with channel lists. **Telegram style** shows one chat list with folders (All, Direct and one per community), message bubbles, and on phones a full-screen chat list with a back button. Choose it under **Settings > Appearance > App layout**; the choice is saved on that device, so a phone can use one layout while a PC uses the other. In Telegram style the call bar sits across the top of the window, so the room you are in, mute, deafen and disconnect stay visible while you read any other chat.
+
 ### Persian text
 
 Messages and names that use Arabic script (Persian included) are set in Vazirmatn, bundled with the app and served from `/fonts/vazirmatn.woff2`, so it works offline and under the strict content security policy. Each message picks its own reading direction, so Persian lines align right and English lines align left in the same conversation. Vazirmatn is licensed under the SIL Open Font License 1.1; the license text is in `web/fonts/Vazirmatn-OFL.txt`.

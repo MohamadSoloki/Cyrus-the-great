@@ -967,6 +967,7 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .voice-controls .icon-button:hover, .voice-controls .tool-button:hover { background: var(--selected); }
 .voice-controls .icon-button[aria-pressed="true"], .voice-controls .tool-button[aria-pressed="true"] { background: var(--selected); color: var(--selected-ink); }
 #voice-mute[aria-pressed="true"], #voice-deafen[aria-pressed="true"] { background: color-mix(in srgb, #e5484d 24%, var(--hover)); color: var(--danger-ink); }
+#voice-dock-mute[aria-pressed="true"], #voice-dock-deafen[aria-pressed="true"] { background: color-mix(in srgb, #e5484d 24%, var(--hover)); color: var(--danger-ink); }
 #voice-camera[aria-pressed="true"], #voice-share[aria-pressed="true"] { background: var(--green); color: #fff; }
 .voice-controls .icon-button.danger { background: #e5484d; color: #fff; border: 0; }
 .voice-controls .icon-button.danger:hover { background: #f0575c; }
@@ -995,4 +996,72 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 .welcome h1 { font-size: clamp(24px, 3vw, 32px); }
 @media (max-width: 600px) {
   .app-layout:has(.sidebar.open)::before { content: ""; position: absolute; inset: 0; z-index: 3; background: var(--overlay); animation: fade-in .2s ease-out; }
+}
+
+/* Telegram layout: chosen in Settings > Appearance. Everything below applies only when data-layout="telegram". */
+:root[data-layout="telegram"] .rail { display: none; }
+:root[data-layout="telegram"] .sidebar { grid-template-columns: 76px minmax(0, 1fr); }
+.tg-folders { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 8px 6px; overflow-y: auto; scrollbar-width: none; background: var(--shell); }
+.tg-folder { position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 58px; padding: 8px 2px 6px; border: 0; border-radius: var(--r-md); background: transparent; color: var(--quiet); font-size: 11px; font-weight: 600; transition: background-color .12s, color .12s; }
+.tg-folder:hover { background: var(--wash); color: var(--ink); }
+.tg-folder.active { background: var(--selected); color: var(--selected-ink); }
+.tg-folder svg { width: 24px; height: 24px; }
+.tg-folder .avatar { width: 28px; height: 28px; }
+.tg-folder-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tg-folder .badge { position: absolute; top: 3px; right: 6px; min-width: 18px; height: 18px; font-size: 11px; background: var(--green); color: var(--primary-ink); }
+.tg-folder.tool { opacity: .8; }
+.tg-folder.tool:first-of-type, .tg-folder:not(.tool) + .tg-folder.tool { margin-top: auto; }
+.tg-space { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 500; color: var(--quiet); }
+:root[data-layout="telegram"] .channels .nav-list button.dm-row { min-height: 62px; border-radius: var(--r-lg); }
+:root[data-layout="telegram"] .dm-row .avatar { width: 48px; height: 48px; }
+:root[data-layout="telegram"] .dm-row .badge { background: var(--green); color: var(--primary-ink); }
+:root[data-layout="telegram"] .dm-row.active .badge { background: var(--primary-ink); color: var(--green); }
+:root[data-layout="telegram"] .dm-preview, :root[data-layout="telegram"] .dm-top .nav-label { unicode-bidi: plaintext; text-align: start; }
+
+/* Message bubbles */
+:root[data-layout="telegram"] .timeline { background: var(--tint); }
+:root[data-layout="telegram"] .message { padding: 2px 8px; border-radius: 0; background: none; }
+:root[data-layout="telegram"] .message:hover, :root[data-layout="telegram"] .message:focus-within { background: none; }
+:root[data-layout="telegram"] .message-body { flex: 0 1 auto; max-width: min(560px, 82%); padding: 6px 12px 7px; border-radius: 4px 18px 18px 18px; background: var(--paper); box-shadow: 0 1px 1px #0002; }
+:root[data-layout="telegram"] .message.grouped .message-body { border-radius: 18px; }
+:root[data-layout="telegram"] .message.own { justify-content: flex-end; }
+:root[data-layout="telegram"] .message.own .message-body { background: var(--green); color: var(--primary-ink); border-radius: 18px 4px 18px 18px; }
+:root[data-layout="telegram"] .message.own .message-copy, :root[data-layout="telegram"] .message.own .message-byline time,
+:root[data-layout="telegram"] .message.own .edited, :root[data-layout="telegram"] .message.own .send-state { color: var(--primary-ink); }
+:root[data-layout="telegram"] .message.own .message-byline time, :root[data-layout="telegram"] .message.own .edited, :root[data-layout="telegram"] .message.own .send-state { opacity: .75; }
+:root[data-layout="telegram"] .message.own .message-copy a { color: inherit; text-decoration: underline; }
+:root[data-layout="telegram"] .message.own .message-author, :root[data-layout="telegram"] .message.own .message-portrait { display: none; }
+:root[data-layout="telegram"] .message-portrait, :root[data-layout="telegram"] .message-portrait .avatar { flex-basis: 34px; width: 34px; height: 34px; align-self: flex-end; }
+:root[data-layout="telegram"] .message.grouped .message-portrait { height: 34px; }
+:root[data-layout="telegram"] .message-byline { gap: 0 8px; }
+:root[data-layout="telegram"] .message-actions { top: -14px; right: 12px; }
+:root[data-layout="telegram"] .message.own .message-actions { right: 12px; }
+:root[data-layout="telegram"][data-density="compact"] .message-portrait { display: none; }
+:root[data-layout="telegram"] .composer { border-radius: 24px; background: var(--paper); box-shadow: 0 1px 1px #0002; }
+:root[data-layout="telegram"] .composer-wrap { background: var(--tint); padding-top: 6px; }
+
+/* The call bar spans the top of the window so it is visible beside any chat. */
+:root[data-layout="telegram"] .workspace { grid-template-rows: auto minmax(0, 1fr); }
+:root[data-layout="telegram"] .workspace > .voice-dock { grid-row: 1; }
+:root[data-layout="telegram"] .workspace > .app-layout { grid-row: 2; }
+:root[data-layout="telegram"] .workspace > .voice-dock { background: color-mix(in srgb, var(--indicator) 16%, var(--shell)); box-shadow: 0 1px 0 var(--indicator); padding: 6px 14px; }
+:root[data-layout="telegram"] .workspace > .voice-dock .voice-return { font-size: 13px; }
+
+.mobile-nav svg { transition: transform .15s; }
+:root[data-layout="telegram"] .mobile-nav svg { transform: rotate(180deg); }
+
+/* Phones: the chat list is the home screen, a chat opens over it, folders become tabs. */
+@media (max-width: 600px) {
+  :root[data-layout="telegram"] .sidebar { width: 100%; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; box-shadow: none; }
+  :root[data-layout="telegram"] .sidebar.open { animation: none; }
+  :root[data-layout="telegram"] .app-layout:has(.sidebar.open)::before { display: none; }
+  :root[data-layout="telegram"] #workspace:has(.sidebar.open) .mobile-nav { display: none; }
+  .tg-folders { flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 6px 8px; gap: 4px; }
+  .tg-folder { flex: 0 0 auto; flex-direction: row; min-height: 36px; padding: 6px 12px; gap: 6px; border-radius: 18px; font-size: 13px; }
+  .tg-folder svg { width: 18px; height: 18px; }
+  .tg-folder .avatar { width: 20px; height: 20px; }
+  .tg-folder .badge { position: static; min-width: 18px; height: 18px; }
+  .tg-folder.tool, .tg-folder:not(.tool) + .tg-folder.tool { margin-top: 0; }
+  .tg-folder.tool .tg-folder-label { display: none; }
+  :root[data-layout="telegram"] .message-body { max-width: 86%; }
 }
