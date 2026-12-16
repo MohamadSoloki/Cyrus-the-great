@@ -68,7 +68,7 @@ The palette catalog uses original Cyrus colors and names. REA inspection of Disc
 
 ### Two layouts
 
-Cyrus has two interfaces over the same accounts and chats. **Discord style** (the default) puts communities on the left with channel lists. **Telegram style** shows one chat list with folders (All, Direct and one per community), message bubbles, and on phones a full-screen chat list with a back button. Choose it under **Settings > Appearance > App layout**; the choice is saved on that device, so a phone can use one layout while a PC uses the other. In Telegram style the call bar sits across the top of the window, so the room you are in, mute, deafen and disconnect stay visible while you read any other chat.
+Cyrus has two interfaces over the same accounts and chats. **Discord style** (the default) puts communities on the left with channel lists. **Telegram style** shows one chat list with folders (All, Direct and one per community), message bubbles, and on phones a full-screen chat list with a back button. Choose it under **Settings > Appearance > App layout**; the choice is saved on that device, so a phone can use one layout while a PC uses the other. In both layouts the call box sits under the chat list, so the room you are in and the camera, share, mute and deafen buttons stay visible while you read any other chat. On a phone in Telegram style it goes across the top instead.
 
 ### Attach menu on phones
 
@@ -81,7 +81,7 @@ Messages and names that use Arabic script (Persian included) are set in Vazirmat
 ### Voice and screen sharing
 
 1. In a community, select **Create room** and set **Room type** to **Voice**. Open the room and choose **Join voice** or **Join muted**.
-2. Pick a resolution (720p, 1080p, 1440p or 4K) and a frame rate (15, 30 or 60 fps) separately; the bitrate follows from both. Viewers can lower either one for their own copy of a stream. Click **Share screen** and choose the screen, application, or tab in your browser. Enable source audio in the browser picker if it is available.
+2. Click the gear next to **Share screen** (also on the share button in the call box under the chat list) to pick a resolution (720p, 1080p, 1440p or 4K) and a frame rate (15, 30 or 60 fps) separately; the bitrate follows from both. Viewers can lower either one for their own copy of a stream. Click **Share screen** and choose the screen, application, or tab in your browser. Enable source audio in the browser picker if it is available.
    Cyrus prefers H.264 when this device reports a hardware video encoder, so the graphics card does the encoding instead of the CPU. While you share, a line under the call controls shows your resolution, frame rate, codec, whether a graphics card or the CPU encodes, and whether the CPU or network is limiting quality.
 3. Use the camera, microphone, and deafen controls independently. Use the sidebar voice controls to return to the call or disconnect while viewing another room.
 

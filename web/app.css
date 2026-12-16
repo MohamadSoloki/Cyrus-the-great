@@ -1069,15 +1069,17 @@ dialog[open]::backdrop { animation: fade-in .18s ease-out; }
 :root[data-layout="telegram"] .composer-wrap { background: var(--tint); padding-top: 6px; }
 
 /* The call bar spans the top of the window so it is visible beside any chat. */
-:root[data-layout="telegram"] .workspace { grid-template-rows: auto minmax(0, 1fr); }
-:root[data-layout="telegram"] .workspace > .voice-dock { grid-row: 1; }
-:root[data-layout="telegram"] .workspace > .app-layout { grid-row: 2; }
-:root[data-layout="telegram"] .workspace > .voice-dock { background: color-mix(in srgb, var(--indicator) 16%, var(--shell)); box-shadow: 0 1px 0 var(--indicator); padding: 6px 14px; }
-:root[data-layout="telegram"] .workspace > .voice-dock .voice-return { font-size: 13px; }
-:root[data-layout="telegram"] .workspace > .voice-dock { display: flex; align-items: center; gap: 12px; }
-:root[data-layout="telegram"] .workspace > .voice-dock .voice-dock-top { flex: 1; min-width: 0; }
-:root[data-layout="telegram"] .workspace > .voice-dock .voice-dock-actions { display: flex; }
-:root[data-layout="telegram"] .workspace > .voice-dock .dock-action { width: 36px; height: 32px; }
+@media (max-width: 600px) {
+  :root[data-layout="telegram"] .workspace { grid-template-rows: auto minmax(0, 1fr); }
+  :root[data-layout="telegram"] .workspace > .voice-dock { grid-row: 1; }
+  :root[data-layout="telegram"] .workspace > .app-layout { grid-row: 2; }
+  :root[data-layout="telegram"] .workspace > .voice-dock { background: color-mix(in srgb, var(--indicator) 16%, var(--shell)); box-shadow: 0 1px 0 var(--indicator); padding: 6px 14px; }
+  :root[data-layout="telegram"] .workspace > .voice-dock .voice-return { font-size: 13px; }
+  :root[data-layout="telegram"] .workspace > .voice-dock { display: flex; align-items: center; gap: 12px; }
+  :root[data-layout="telegram"] .workspace > .voice-dock .voice-dock-top { flex: 1; min-width: 0; }
+  :root[data-layout="telegram"] .workspace > .voice-dock .voice-dock-actions { display: flex; }
+  :root[data-layout="telegram"] .workspace > .voice-dock .dock-action { width: 36px; height: 32px; }
+}
 
 .mobile-nav svg { transition: transform .15s; }
 :root[data-layout="telegram"] .mobile-nav svg { transform: rotate(180deg); }
@@ -1110,3 +1112,14 @@ dialog.sheet[open] { animation: sheet-up .22s var(--ease); }
 .contact-list { display: flex; flex-direction: column; gap: 2px; }
 .contact-row { width: 100%; justify-content: flex-start; }
 @media (prefers-reduced-motion: reduce) { dialog.sheet[open] { animation: none; } }
+
+/* Voice call box: sits on the palette instead of a solid block, and the share button carries its settings gear */
+:root[data-palette] .voice-dock { background: color-mix(in srgb, var(--shell) 55%, transparent); }
+.share-group { display: flex; gap: 2px; align-items: center; }
+.share-group .icon-button { width: 30px; height: 30px; padding: 0; }
+.share-group .icon-button svg { width: 16px; height: 16px; }
+.dock-share { position: relative; display: grid; }
+.dock-gear { position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); opacity: .6; transition: opacity .12s; }
+.dock-gear svg { width: 12px; height: 12px; }
+.dock-share:hover .dock-gear, .dock-gear:focus-visible { opacity: 1; }
+.dock-gear:hover { background: var(--wash); color: var(--ink); }

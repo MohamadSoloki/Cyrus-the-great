@@ -37,9 +37,13 @@ const ok = (n, p, i = '') => { console.log(p ? 'PASS' : 'FAIL', n, i); if (!p) p
   await A.locator('#tg-list .dm-row', { hasText: 'lounge' }).click(); await A.click('#voice-join-muted');
   await A.waitForSelector('#dock-mute:not([disabled])', { timeout: 10000 });
   await A.locator('#tg-list .dm-row', { hasText: 'Bobby' }).click(); await A.waitForTimeout(300);
-  const dock = await A.$eval('#voice-dock', e => e.getBoundingClientRect().top), layout = await A.$eval('.app-layout', e => e.getBoundingClientRect().top);
-  ok('call bar is above the chat list and visible in another chat', dock === 0 && layout > dock && await A.isVisible('#voice-dock'));
-  ok('call bar shows the room', (await A.textContent('#voice-dock-label')).includes('lounge'));
+  ok('desktop: call box sits under the chat list like Discord and is visible in another chat', await A.$eval('#voice-dock', e => Boolean(e.closest('.sidebar-bottom'))) && await A.isVisible('#voice-dock'));
+  ok('call box shows the room', (await A.textContent('#voice-dock-label')).includes('lounge'));
+  await A.click('#dock-share-settings'); await A.waitForSelector('#dialog[open] select');
+  ok('gear on the share button opens screen share settings', (await A.textContent('#dialog-title')) === 'Screen share settings' && await A.$$eval('#dialog select', e => e.length) === 2);
+  await A.selectOption('#dialog select >> nth=0', '720');
+  ok('choosing a resolution is saved', await A.evaluate(() => localStorage.getItem('cyrus.voice.quality')) === '720');
+  await A.keyboard.press('Escape');
   const pressed = id => A.getAttribute(id, 'aria-pressed');
   const muted = await pressed('#dock-mute');
   await A.click('#dock-mute');
@@ -64,6 +68,7 @@ const ok = (n, p, i = '') => { console.log(p ? 'PASS' : 'FAIL', n, i); if (!p) p
   ok('phone chat list fills the screen', Math.abs(width - 390) < 2, String(width));
   await M.locator('#tg-list .dm-row', { hasText: 'Bobby' }).click(); await M.waitForTimeout(400);
   ok('opening a chat closes the list', await M.isHidden('#sidebar.open') || !(await M.$('#sidebar.open')));
+  ok('phone: call box goes across the top', await M.evaluate(() => document.getElementById('voice-dock').parentElement.id === 'workspace'));
   for (const p of [A, B, M]) ok('no page errors', !p.errors.length, p.errors.join('; '));
   await b.close();
 })();

@@ -421,15 +421,20 @@ function paintLayout() {
     renderTelegram();
     if (!current) setSidebar(true); // On phones the chat list is the home screen.
   }
-  // The call bar sits above everything in the Telegram layout so it shows next to any chat.
-  const dock = $("voice-dock");
-  const slot = telegram ? $("workspace") : document.querySelector(".sidebar-bottom");
-  if (dock.parentElement !== slot) {
-    if (telegram) slot.insertBefore(dock, slot.querySelector(".app-layout"));
-    else slot.prepend(dock);
-  }
+  placeVoiceDock();
   $("nav-toggle").replaceChildren(icon(telegram ? "chevron_right" : "menu"));
 }
+
+// The call box sits under the chat list, as in Discord. In the Telegram layout on a phone it goes across the top, since the list is hidden behind a chat.
+function placeVoiceDock() {
+  const dock = $("voice-dock");
+  const top = document.documentElement.dataset.layout === "telegram" && matchMedia("(max-width: 600px)").matches;
+  const slot = top ? $("workspace") : document.querySelector(".sidebar-bottom");
+  if (dock.parentElement === slot) return;
+  if (top) slot.insertBefore(dock, slot.querySelector(".app-layout"));
+  else slot.prepend(dock);
+}
+matchMedia("(max-width: 600px)").addEventListener("change", placeVoiceDock);
 
 function setSidebar(open) {
   $("sidebar").classList.toggle("open", open);

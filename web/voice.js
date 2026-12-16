@@ -164,6 +164,7 @@ function voiceControls() {
   });
   $("voice-settings").addEventListener("click", showVoiceSettings);
   $("voice-join-settings").addEventListener("click", showVoiceSettings);
+  for (const id of ["voice-share-settings", "dock-share-settings"]) $(id).addEventListener("click", showShareSettings);
   for (const [id, key] of [["voice-quality", "quality"], ["voice-fps", "fps"]]) {
     $(id).addEventListener("change", () => {
       try { localStorage.setItem(`cyrus.voice.${key}`, $(id).value); } catch {}
@@ -879,6 +880,26 @@ function clearVoiceTiles() {
   $("voice-tiles").replaceChildren();
 }
 
+
+// Resolution and frame rate live in two hidden selects (they hold the saved choice); the gear next to Share screen edits them here.
+function showShareSettings() {
+  const sharing = Boolean(voiceCall?.tracks.screen);
+  const field = (label, store) => {
+    const select = node("select");
+    for (const option of $(store).options) select.append(Object.assign(node("option", "", option.textContent), { value: option.value }));
+    select.value = $(store).value;
+    select.disabled = sharing;
+    select.addEventListener("change", () => {
+      $(store).value = select.value;
+      $(store).dispatchEvent(new Event("change"));
+    });
+    const row = node("label", "", label);
+    row.append(select);
+    return row;
+  };
+  const note = node("p", "dialog-description", sharing ? "Stop sharing to change these." : "These apply the next time you start sharing.");
+  dialog("Screen share settings", [field("Resolution", "voice-quality"), field("Frame rate", "voice-fps"), note]);
+}
 
 async function showVoiceSettings() {
   let devices = [];
