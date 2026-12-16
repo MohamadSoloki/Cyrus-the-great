@@ -1,0 +1,51 @@
+// The phone attach sheet (Gallery, File, Camera, Location, Contact) and the direct file picker on wide screens.
+// Start a server on an empty data directory (cyrus --data-dir <empty> --no-open), then: node scripts/e2e-attach.js
+const { chromium } = require('playwright');
+const ok = (n, p, i = '') => { console.log(p ? 'PASS' : 'FAIL', n, i); if (!p) process.exitCode = 1; };
+(async () => {
+  const b = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+  const mk = async (w, h, extra = {}) => { const p = await (await b.newContext({ viewport: { width: w, height: h }, permissions: ['camera', 'geolocation'], geolocation: { latitude: 35.6892, longitude: 51.389 }, ...extra })).newPage(); p.errors = []; p.on('pageerror', e => p.errors.push(e.message)); await p.goto('http://127.0.0.1:8787'); return p; };
+  const api = (p, path, body) => p.evaluate(async ([path, body]) => (await fetch('/api' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json().catch(() => ({})), [path, body]);
+  const W = await mk(1280, 800), P = await mk(390, 800, { isMobile: true, hasTouch: true });
+  await api(W, '/register', { handle: 'bobby', name: 'Bobby', password: 'testpass-12345' });
+  await api(P, '/register', { handle: 'alice', name: 'Alice', password: 'testpass-12345' });
+  await api(P, '/direct', { handle: 'bobby' });
+  for (const p of [W, P]) { await p.reload(); await p.waitForSelector('#workspace:not([hidden])'); }
+  const open = async p => { await p.evaluate(() => document.getElementById('nav-toggle').click()); await p.waitForSelector('#sidebar.open .dm-row').catch(() => {}); await p.locator('.dm-row', { hasText: 'Bobby' }).first().click(); await p.waitForSelector('#attach-button:not([disabled])'); };
+  await W.locator('.dm-row', { hasText: 'Alice' }).first().click(); await W.waitForSelector('#attach-button:not([disabled])');
+  const [wideChooser] = await Promise.all([W.waitForEvent('filechooser', { timeout: 5000 }).catch(() => null), W.click('#attach-button')]);
+  ok('wide screen: paperclip opens the file picker directly', Boolean(wideChooser) && await W.isHidden('#dialog'));
+  await open(P);
+  await P.click('#attach-button'); await P.waitForSelector('dialog.sheet[open]');
+  const labels = await P.$$eval('.attach-choice', els => els.map(e => e.textContent));
+  ok('phone: sheet lists five choices', labels.join() === 'Gallery,File,Camera,Location,Contact', labels.join());
+  await P.waitForTimeout(400);
+  await P.screenshot({ path: process.argv[2] || '/dev/null' }).catch(() => {});
+  const box = await P.$eval('dialog.sheet', e => e.getBoundingClientRect());
+  ok('phone: sheet sits at the bottom edge', Math.abs(box.bottom - 800) < 2 && box.width >= 389, JSON.stringify(box));
+  let [chooser] = await Promise.all([P.waitForEvent('filechooser'), P.click('.attach-choice >> text=Gallery')]);
+  ok('Gallery picks images and videos', (await P.getAttribute('#attachment-input', 'accept')) === 'image/*,video/*' && Boolean(chooser));
+  await chooser.setFiles({ name: 'pic.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64') });
+  await P.waitForSelector('#attachment-draft:not([hidden])');
+  ok('chosen picture waits in the composer', (await P.textContent('#attachment-draft-name')).includes('pic.png'));
+  await P.click('#remove-attachment');
+  await P.click('#attach-button'); await P.waitForSelector('dialog.sheet[open]');
+  [chooser] = await Promise.all([P.waitForEvent('filechooser'), P.click('.attach-choice >> text=File')]);
+  ok('File accepts any type', (await P.getAttribute('#attachment-input', 'accept')) === '');
+  await P.click('#attach-button'); await P.waitForSelector('dialog.sheet[open]'); await P.click('.attach-choice >> text=Camera');
+  await P.waitForSelector('.camera-preview'); await P.waitForFunction(() => document.querySelector('.camera-preview').videoWidth > 0, null, { timeout: 8000 });
+  await P.click('text=Take photo'); await P.waitForSelector('#attachment-draft:not([hidden])');
+  ok('Camera photo becomes the attachment', /photo-\d+\.jpg/.test(await P.textContent('#attachment-draft-name')));
+  ok('camera is released after the photo', await P.evaluate(() => !document.querySelector('.camera-preview')?.srcObject?.active));
+  await P.click('#remove-attachment');
+  await P.click('#attach-button'); await P.waitForSelector('dialog.sheet[open]'); await P.click('.attach-choice >> text=Location');
+  await P.waitForFunction(() => document.getElementById('compose-text').value.includes('openstreetmap.org'), null, { timeout: 8000 });
+  ok('Location drafts a map link without sending it', (await P.inputValue('#compose-text')).includes('mlat=35.68920&mlon=51.38900'), await P.inputValue('#compose-text'));
+  await P.fill('#compose-text', '');
+  await P.click('#attach-button'); await P.waitForSelector('dialog.sheet[open]'); await P.click('.attach-choice >> text=Contact');
+  await P.click('.contact-row >> text=Bobby');
+  await P.waitForFunction(() => document.getElementById('compose-text').value.includes('@bobby'));
+  ok('Contact drafts a person card', (await P.inputValue('#compose-text')) === '👤 Bobby · @bobby', await P.inputValue('#compose-text'));
+  for (const p of [W, P]) ok('no page errors', !p.errors.length, p.errors.join('; '));
+  await b.close();
+})();
