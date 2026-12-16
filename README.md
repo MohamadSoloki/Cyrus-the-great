@@ -13,7 +13,7 @@ Opening Cyrus while it is already running brings its window forward. The title b
 
 ### In-app updates
 
-Cyrus 0.3.0 and newer check the official GitHub Releases page when you open the workspace. The download arrow at the bottom of the community rail appears highlighted when a newer, verified Windows package is ready. Click it to download, verify, install, and restart Cyrus. Version 0.6.0 and newer open the updated Cyrus window after installation. Your data stays in the same folder.
+Cyrus 0.3.0 and newer check the official GitHub Releases page when you open the workspace. When a newer, verified Windows package is ready, a centered **Update available** box opens once each time you launch Cyrus, with **Update now** and **Later**. If you choose Later and close Cyrus, the box returns on the next launch. Update now downloads, verifies, installs, and restarts Cyrus. You can also update from **Settings > Cyrus updates**. Version 0.6.0 and newer open the updated Cyrus window after installation. Your data stays in the same folder.
 
 Install 0.3.0 manually if you are upgrading from 0.2.0 or earlier. Close the older executable before copying in the new one. The in-app installer is available for the local Windows x64 build in a writable folder. Shared server instances use the owner's normal deployment process.
 
@@ -69,6 +69,8 @@ The palette catalog uses original Cyrus colors and names. REA inspection of Disc
 ### Two layouts
 
 Cyrus has two interfaces over the same accounts and chats. **Discord style** (the default) puts communities on the left with channel lists. **Telegram style** shows one chat list with folders (All, Direct and one per community), message bubbles, and on phones a full-screen chat list with a back button. Choose it under **Settings > Appearance > App layout**; the choice is saved on that device, so a phone can use one layout while a PC uses the other. In Telegram style the call bar sits across the top of the window, so the room you are in, mute, deafen and disconnect stay visible while you read any other chat.
+
+In Telegram style, right-click a chat (long-press on a phone) to archive it, pin it, mute it, mark it as read, add it to a folder or leave a group. You can create your own folders from the same menu. Pins, archive, folders and mutes are stored on the device, not on the server. The three-dot menu at the top of a chat shows or hides the details panel and turns notifications on or off. On a computer, drag the border between the chat list and the chat to resize the list; double-click it to reset.
 
 ### Attach menu on phones
 
@@ -139,7 +141,7 @@ The **Package Android release** workflow builds, signs and attaches `Cyrus-X.Y.Z
 1. Change the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check`, and push the source to `main`.
 2. In [GitHub Actions](https://github.com/MohamadSoloki/Cyrus-the-great/actions/workflows/windows-release.yml), open **Package Windows release**, choose **Run workflow**, select `main`, and enter the matching tag `vX.Y.Z`.
 3. Actions tests that commit, packages the Windows executable, and publishes it as the latest stable release with `Cyrus-X.Y.Z-windows-x64.zip` attached. The tag must match the version in `Cargo.toml`.
-4. Open an older updater-enabled Windows build and use **Cyrus updates** at the bottom of the community rail. The updater uses GitHub's SHA-256 digest for the attached asset.
+4. Open an older updater-enabled Windows build and use **Settings > Cyrus updates**. The updater uses GitHub's SHA-256 digest for the attached asset.
 
 Publishing a stable release directly from [GitHub Releases](https://github.com/MohamadSoloki/Cyrus-the-great/releases) with a tag that matches `Cargo.toml` also runs the Windows, Linux and Android packaging workflows and attaches their files.
 

@@ -42,6 +42,7 @@ pub struct Room {
 
 #[derive(Serialize)]
 pub struct LastMessage {
+    pub id: i64,
     pub text: String,
     pub kind: &'static str,
     pub created: i64,
@@ -483,7 +484,7 @@ pub fn rooms(db: &Connection, user: i64) -> Result<Vec<Room>> {
          peer.id,peer.avatar,
          EXISTS(SELECT 1 FROM voice_rooms WHERE room_id=r.id),
          lm.content,lf.name,lf.voice_seconds,lm.created,lm.user_id,lu.name,
-         EXISTS(SELECT 1 FROM dm_members WHERE room_id=r.id)
+         EXISTS(SELECT 1 FROM dm_members WHERE room_id=r.id),lm.id
          FROM rooms r
          LEFT JOIN members me ON me.space_id=r.space_id AND me.user_id=?1
          LEFT JOIN direct d ON d.room_id=r.id AND ?1 IN (d.first_user,d.second_user)
@@ -509,6 +510,7 @@ pub fn rooms(db: &Connection, user: i64) -> Result<Vec<Room>> {
                     _ => ("text", content.chars().take(120).collect()),
                 };
                 Some(LastMessage {
+                    id: r.get(16)?,
                     text,
                     kind,
                     created: r.get(12)?,
