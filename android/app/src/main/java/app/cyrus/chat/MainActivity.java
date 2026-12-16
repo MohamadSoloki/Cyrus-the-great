@@ -26,6 +26,7 @@ import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
+import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
@@ -74,6 +75,7 @@ public final class MainActivity extends Activity {
     private static final int MEDIA_PERMISSIONS = 1;
     private static final int PICK_IMAGE = 2;
     private static final int CONTACTS = 3;
+    private static final int LOCATION = 4;
     private static final int MAX_CONTACTS = 5000;
 
     private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -84,6 +86,8 @@ public final class MainActivity extends Activity {
     private int connectionAttempt;
     private PermissionRequest pendingMedia;
     private ValueCallback<Uri[]> pendingImage;
+    private GeolocationPermissions.Callback pendingLocation;
+    private String pendingLocationOrigin;
     private View fullscreen;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
 
@@ -397,13 +401,30 @@ public final class MainActivity extends Activity {
             if (request == pendingMedia) pendingMedia = null;
         }
 
+        @Override public void onGeolocationPermissionsShowPrompt(String requestOrigin, GeolocationPermissions.Callback callback) {
+            if (!ServerAddress.matches(origin, requestOrigin) || !isWorkspaceOpen()) {
+                callback.invoke(requestOrigin, false, false);
+                return;
+            }
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                callback.invoke(requestOrigin, true, false);
+                return;
+            }
+            if (pendingLocation != null) pendingLocation.invoke(pendingLocationOrigin, false, false);
+            pendingLocation = callback;
+            pendingLocationOrigin = requestOrigin;
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, LOCATION);
+        }
+
         @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             if (pendingImage != null || view != web || !isWorkspaceOpen()) return false;
-            boolean imagesOnly = params.getAcceptTypes().length > 0;
-            for (String type : params.getAcceptTypes()) imagesOnly &= type.startsWith("image/");
+            // The page's accept list (Gallery asks for images and videos) narrows what the system picker shows.
+            List<String> accepted = new ArrayList<>();
+            for (String type : params.getAcceptTypes()) if (type.contains("/")) accepted.add(type);
             Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(imagesOnly ? "image/*" : "*/*");
+                .setType(accepted.size() == 1 ? accepted.get(0) : "*/*");
+            if (accepted.size() > 1) picker.putExtra(Intent.EXTRA_MIME_TYPES, accepted.toArray(new String[0]));
             try {
                 pendingImage = callback;
                 startActivityForResult(picker, PICK_IMAGE);
@@ -431,6 +452,11 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == LOCATION) {
+            if (pendingLocation != null) pendingLocation.invoke(pendingLocationOrigin, results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED, false);
+            pendingLocation = null;
+            return;
+        }
         if (code == CONTACTS) {
             if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) sendContacts();
             else deliverContacts("{\"error\":\"denied\"}");

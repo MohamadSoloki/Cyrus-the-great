@@ -15,6 +15,7 @@ use axum::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
 use std::{net::SocketAddr, time::Duration};
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
@@ -198,6 +199,13 @@ struct Register {
     handle: String,
     name: String,
     password: String,
+    #[serde(default)]
+    join_code: String,
+}
+
+/// True when no join code is required, or the given one matches (compared without leaking where it differs).
+fn join_code_ok(expected: Option<&str>, given: &str) -> bool {
+    expected.is_none_or(|code| bool::from(code.as_bytes().ct_eq(given.trim().as_bytes())))
 }
 
 /// The caller's address: the socket peer, or the proxy's X-Forwarded-For when Cyrus sits behind one.
@@ -216,6 +224,9 @@ async fn register(
     Json(input): Json<Register>,
 ) -> Result<Response> {
     app.limits.hit(&format!("register:{}", client_ip(&app, peer, &headers)), 5, Duration::from_secs(3600))?;
+    if !join_code_ok(app.join_code.as_deref(), &input.join_code) {
+        return Err(Error::forbidden("Enter the join code you were given to create an account."));
+    }
     let handle = handle(input.handle)?;
     let name = text(input.name, 50, "Enter a display name up to 50 characters.")?;
     if input.password.chars().count() < 8 || input.password.len() > 256 {
@@ -1608,4 +1619,19 @@ async fn match_contacts(
         })
         .await?;
     Ok(Json(json!(found.into_iter().map(|(phone, user)| json!({"phone": phone, "user": user})).collect::<Vec<_>>())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join_code_ok;
+
+    #[test]
+    fn join_code_gates_registration() {
+        assert!(join_code_ok(None, ""));
+        assert!(join_code_ok(Some("friends-only"), "friends-only"));
+        assert!(join_code_ok(Some("friends-only"), "  friends-only "));
+        assert!(!join_code_ok(Some("friends-only"), ""));
+        assert!(!join_code_ok(Some("friends-only"), "friends-onl"));
+        assert!(!join_code_ok(Some("friends-only"), "Friends-only"));
+    }
 }

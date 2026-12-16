@@ -49,13 +49,14 @@ function validCustomTheme(value) {
 }
 
 function readAppearance() {
-  const defaults = { theme: "dark", density: "cozy", size: "medium", darkSidebar: false, custom: initialCustomTheme };
+  const defaults = { theme: "dark", layout: "discord", density: "cozy", size: "medium", darkSidebar: false, custom: initialCustomTheme };
   try {
     const saved = JSON.parse(localStorage.getItem(appearanceKey));
     const hasCustom = validCustomTheme(saved?.custom);
     if (themeIds.has(saved?.theme) || (saved?.theme === "custom" && hasCustom)) defaults.theme = saved.theme;
     if (hasCustom) defaults.custom = saved.custom;
     if (typeof saved?.darkSidebar === "boolean") defaults.darkSidebar = saved.darkSidebar;
+    if (["discord", "telegram"].includes(saved?.layout)) defaults.layout = saved.layout;
     if (["cozy", "compact"].includes(saved?.density)) defaults.density = saved.density;
     if (["small", "medium", "large"].includes(saved?.size)) defaults.size = saved.size;
   } catch { /* The browser may disable local preferences. */ }
@@ -86,7 +87,7 @@ function applyAppearance() {
   const root = document.documentElement;
   paintTheme(root, theme, theme === "custom" ? appearance.custom : colorThemes.get(theme));
   root.toggleAttribute("data-dark-sidebar", theme === "light" && appearance.darkSidebar);
-  Object.assign(root.dataset, { density: appearance.density, chatSize: appearance.size });
+  Object.assign(root.dataset, { layout: appearance.layout, density: appearance.density, chatSize: appearance.size });
   syncTitleBar(root);
 }
 
@@ -105,6 +106,7 @@ function setAppearance(changes) {
   appearance = { ...appearance, ...changes };
   try { localStorage.setItem(appearanceKey, JSON.stringify(appearance)); } catch {}
   applyAppearance();
+  if (changes.layout && home) renderSidebar();
   if (stick) scrollBottom();
 }
 
@@ -242,6 +244,7 @@ function appearancePanel() {
     themeOptions("Light color themes", lightThemes),
     themeOptions("Dark color themes", darkThemes),
     customThemeEditor(panel),
+    optionGroup("layout", "App layout", [["discord", "Discord style", "Communities on the left with channel lists"], ["telegram", "Telegram style", "One chat list with folders and message bubbles"]]),
     optionGroup("density", "Message layout", [["cozy", "Cozy", "Avatars and more space"], ["compact", "Compact", "Tighter text without avatars"]]),
     optionGroup("size", "Chat text size", [["small", "Small"], ["medium", "Default"], ["large", "Large"]]),
     node("p", "preference-copy", "Your appearance is saved on this device."),

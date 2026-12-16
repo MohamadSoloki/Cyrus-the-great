@@ -100,8 +100,26 @@ function paintSpeaking() {
       if (talking) speaking.add(String(peer.member.user.id));
     }
   }
+  paintVoiceTimer();
   // The same green ring on people in the sidebar's voice channel list (only people in your call can be heard).
   for (const entry of document.querySelectorAll(".voice-member")) entry.classList.toggle("speaking", speaking.has(entry.dataset.user));
+}
+
+// The channel you are in turns green and shows how long you have been connected.
+function paintVoiceTimer() {
+  const joined = voiceCall?.joined && voiceCall.room.id;
+  for (const row of document.querySelectorAll("#voice-list button[data-room]")) {
+    const here = joined === Number(row.dataset.room);
+    row.classList.toggle("in-call", here);
+    let timer = row.querySelector(".voice-timer");
+    if (!here) { timer?.remove(); continue; }
+    if (!timer) { timer = node("span", "voice-timer"); row.append(timer); }
+    const seconds = Math.floor((Date.now() - voiceCall.joined) / 1000);
+    const text = seconds >= 3600
+      ? `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`
+      : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    if (timer.textContent !== text) timer.textContent = text;
+  }
 }
 
 function setPushToTalk(call, down) {
@@ -133,6 +151,8 @@ function voiceControls() {
   $("voice-share").addEventListener("click", toggleShare);
   $("voice-leave").addEventListener("click", () => leaveVoice());
   $("voice-dock-leave").addEventListener("click", () => leaveVoice());
+  // The dock under the room list repeats four controls by pressing the matching stage button.
+  for (const [dock, stage] of [["dock-camera", "voice-camera"], ["dock-share", "voice-share"], ["dock-mute", "voice-mute"], ["dock-deafen", "voice-deafen"]]) $(dock).addEventListener("click", () => $(stage).click());
   $("voice-return").addEventListener("click", () => { if (voiceCall) openRoom(voiceCall.room.id); });
   $("voice-enable-audio").addEventListener("click", () => {
     if (!voiceCall) return;
@@ -284,6 +304,7 @@ function openVoiceSocket(call) {
       call.iceServers = data.ice_servers;
       call.capacity = data.capacity;
       call.state = "Voice connected";
+      call.joined ??= Date.now();
       call.retries = 0;
       for (const member of data.peers) createVoicePeer(call, member);
       publishVoice(call);
@@ -761,10 +782,25 @@ function voiceControl(id, label, active, iconName) {
   }
 }
 
+function paintVoiceDock(call) {
+  const space = home?.spaces.find(item => item.id === call.room.space_id);
+  $("voice-dock-state").textContent = call.state;
+  $("voice-dock").classList.toggle("connected", Boolean(call.id));
+  $("voice-dock-label").textContent = space ? `${call.room.name} / ${space.name}` : call.room.name;
+  const mic = Boolean(call.tracks.mic) && !call.muted && !call.deaf;
+  voiceControl("dock-mute", mic ? "Mute microphone" : "Unmute microphone", !mic, mic ? "mic" : "mic_off");
+  voiceControl("dock-deafen", call.deaf ? "Undeafen" : "Deafen", call.deaf);
+  voiceControl("dock-camera", call.tracks.camera ? "Turn off camera" : "Turn on camera", Boolean(call.tracks.camera));
+  voiceControl("dock-share", call.tracks.screen ? "Stop sharing" : "Share screen", Boolean(call.tracks.screen));
+  $("dock-mute").disabled = call.micPending || call.deaf;
+  $("dock-camera").disabled = call.cameraPending || !call.id;
+  $("dock-share").disabled = call.sharePending || !call.id;
+}
+
 function paintVoice() {
   const call = voiceCall;
   $("voice-dock").hidden = !call;
-  $("voice-dock-label").textContent = call ? `${call.room.name} · ${call.state}` : "";
+  if (call) paintVoiceDock(call);
   const room = current?.room;
   // Voice rooms always show the stage; a direct or group chat shows it only while a call is live.
   const direct = Boolean(room) && room.space_id === null;

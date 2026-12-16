@@ -1,0 +1,36 @@
+# Install: copy the cyrus binary to /usr/local/bin/cyrus, this file to /etc/systemd/system/cyrus.service,
+# then: systemctl daemon-reload && systemctl enable --now cyrus
+[Unit]
+Description=Cyrus messenger
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/cyrus/cyrus.env
+ExecStart=/usr/local/bin/cyrus --bind 127.0.0.1:8787 --origin ${CYRUS_ORIGIN} --data-dir /var/lib/cyrus --no-open
+Restart=on-failure
+RestartSec=3
+
+# The data folder (database and daily backups) is /var/lib/cyrus.
+DynamicUser=yes
+StateDirectory=cyrus
+StateDirectoryMode=0700
+
+# Cyrus needs no special rights.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

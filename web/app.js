@@ -44,10 +44,15 @@ const paths = {
   update: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   bell: '<path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4l2-2Zm4 4h4"/>',
+  photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+  photocam: '<path d="M4 8h3l2-3h6l2 3h3v11H4V8Z"/><circle cx="12" cy="13" r="3.5"/>',
+  place: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.800-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/>',
+  person: '<circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Zm0 0v5h5"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
   chevron_right: '<path d="m9 6 6 6-6 6"/>',
+  signal: '<path d="M5 20v-4m5 4v-8m5 8V8m5 12V4"/>',
   bell_off: '<path d="m3 3 18 18M8 5a6 6 0 0 1 10 6v4m-2 2H4l2-2v-6c0-1 .2-2 .6-3M10 21h4"/>',
 };
 
@@ -148,6 +153,7 @@ let current = null;
 let selectedSpace = null;
 let detailsOpen = window.innerWidth > 820;
 let authMode = "login";
+let joinRequired = false;
 let toastTimer;
 let navRefresh = null;
 const drafts = new Map();
@@ -176,6 +182,10 @@ function changeAuth(mode) {
     $(id).setAttribute("aria-pressed", String(active));
   }
   $("name-field").hidden = !creating;
+  const join = creating && joinRequired;
+  $("join-field").hidden = !join;
+  $("auth-form").elements.join_code.disabled = !join;
+  $("auth-form").elements.join_code.required = join;
   $("auth-form").elements.name.required = creating;
   const password = $("auth-form").elements.password;
   password.autocomplete = creating ? "new-password" : "current-password";
@@ -295,6 +305,58 @@ function list(id, items, key, create, emptyCopy) {
   el.replaceChildren(...(items.length ? items.map(create) : [node("p", "nav-empty", emptyCopy)]));
 }
 
+// Telegram-style layout: one list for every conversation, with folders instead of the community rail.
+let tgFolder = "all"; // "all", "direct" or a community id
+
+function tgRow(item, active) {
+  const space = home.spaces.find(entry => entry.id === item.space_id);
+  if (!space) return directRow(item, active);
+  const row = directRow({ ...item, group: true, name: item.voice ? item.name : `# ${item.name}`, space }, active);
+  row.querySelector(".dm-top .nav-label").after(node("span", "tg-space", space.name));
+  return row;
+}
+
+function tgFolderButton(item, active, unread) {
+  const el = button(item.name, `tg-folder${active ? " active" : ""}`, item.action);
+  el.title = item.name;
+  const visual = item.visual || avatar(item.name, item.id, "nav-icon");
+  el.replaceChildren(visual, node("span", "tg-folder-label", item.name));
+  if (unread) el.append(badge(unread));
+  if (active) el.setAttribute("aria-current", "true");
+  return el;
+}
+
+function renderTelegram() {
+  const unreadIn = filter => home.rooms.filter(room => !room.voice && filter(room)).reduce((sum, room) => sum + (room.unread_count || 0), 0);
+  if (tgFolder !== "all" && tgFolder !== "direct" && !home.spaces.some(space => space.id === tgFolder)) tgFolder = "all";
+  const updateReady = !$("update-button").hidden;
+  const folders = [
+    { id: "all", name: "All", visual: icon("chat"), unread: unreadIn(() => true), action: () => setFolder("all") },
+    { id: "direct", name: "Direct", visual: icon("users"), unread: unreadIn(room => room.space_id === null), action: () => setFolder("direct") },
+    ...home.spaces.map(space => ({ id: space.id, name: space.name, unread: unreadIn(room => room.space_id === space.id), action: () => setFolder(space.id) })),
+    { id: "new", name: "New", visual: icon("plus"), unread: 0, action: () => $("create-button").click(), tool: true },
+    { id: "join", name: "Join", visual: icon("enter"), unread: 0, action: () => $("join-button").click(), tool: true },
+    ...(updateReady ? [{ id: "update", name: "Update", visual: icon("update"), unread: 0, action: () => $("update-button").click(), tool: true }] : []),
+  ];
+  list("tg-folders", folders, JSON.stringify([folders.map(({ id, name, unread }) => [id, name, unread]), tgFolder]), item => {
+    const el = tgFolderButton(item, !item.tool && item.id === tgFolder, item.unread);
+    if (item.tool) el.classList.add("tool");
+    return el;
+  }, "");
+  const rooms = home.rooms
+    .filter(room => tgFolder === "all" || (tgFolder === "direct" ? room.space_id === null : room.space_id === tgFolder))
+    .sort((a, b) => (b.last?.created || 0) - (a.last?.created || 0) || b.id - a.id);
+  const active = current?.room.id;
+  const folderName = tgFolder === "all" ? "All chats" : tgFolder === "direct" ? "Direct" : home.spaces.find(space => space.id === tgFolder)?.name;
+  $("sidebar-title").textContent = folderName;
+  list("tg-list", rooms, JSON.stringify([rooms, active, tgFolder, rooms.map(room => presenceOf(room.peer_id).status)]), item => tgRow(item, active), "No chats here yet.");
+}
+
+function setFolder(id) {
+  tgFolder = id;
+  renderSidebar();
+}
+
 function renderSidebar() {
   if (!home) return;
   const space = currentSpace();
@@ -324,6 +386,7 @@ function renderSidebar() {
   $("room-button").hidden = !canManage(space);
   const roomButton = item => {
     const row = navButton(item.name, item.id === active, icon(item.voice ? "speaker" : "hash"), () => openRoom(item.id), item.unread && !item.voice, item.unread_count, item.mentions);
+    if (item.voice) row.dataset.room = item.id;
     if (item.voice) row.addEventListener("dblclick", async () => { await openRoom(item.id); joinVoice(false); });
     if (!item.voice_users?.length) return row;
     const group = node("div", "voice-channel");
@@ -345,6 +408,27 @@ function renderSidebar() {
     list("voice-list", voiceRooms, JSON.stringify([voiceRooms, active]), roomButton, "");
   }
   list("direct-list", directs, JSON.stringify([directs, active, directs.map(room => presenceOf(room.peer_id).status)]), item => directRow(item, active), "No direct messages yet.");
+  paintLayout();
+}
+
+function paintLayout() {
+  const telegram = document.documentElement.dataset.layout === "telegram";
+  $("tg-folders").hidden = !telegram;
+  $("tg-section").hidden = !telegram;
+  if (telegram) $("switch-button").hidden = false;
+  if (telegram) {
+    for (const id of ["direct-section", "room-section", "voice-section"]) $(id).hidden = true;
+    renderTelegram();
+    if (!current) setSidebar(true); // On phones the chat list is the home screen.
+  }
+  // The call bar sits above everything in the Telegram layout so it shows next to any chat.
+  const dock = $("voice-dock");
+  const slot = telegram ? $("workspace") : document.querySelector(".sidebar-bottom");
+  if (dock.parentElement !== slot) {
+    if (telegram) slot.insertBefore(dock, slot.querySelector(".app-layout"));
+    else slot.prepend(dock);
+  }
+  $("nav-toggle").replaceChildren(icon(telegram ? "chevron_right" : "menu"));
 }
 
 function setSidebar(open) {
@@ -663,6 +747,7 @@ function messageRow(thread, item, grouped) {
     actions.append(button(item.pinned ? "Unpin message" : "Pin message", "small-icon", () => pinMessage(thread, item), "pin"));
   }
   const own = item.user.id === home.user.id;
+  entry.classList.toggle("own", own);
   if (own) actions.append(button("Edit message", "small-icon", () => setContext("edit", item), "edit"));
   if (own || canManage(currentSpace())) actions.append(button("Delete message", "small-icon", () => confirmDelete(thread, item), "trash"));
   const user = item.user.id === home.user.id ? home.user : item.user;
@@ -1182,6 +1267,8 @@ function showSearch() {
   query.focus();
 }
 
+// A server started with CYRUS_JOIN_CODE only lets invited people create accounts.
+fetch("/health").then(response => response.json()).then(info => { joinRequired = Boolean(info.join_code); changeAuth(authMode); }).catch(() => {});
 $("sign-in-tab").addEventListener("click", () => changeAuth("login"));
 $("register-tab").addEventListener("click", () => changeAuth("register"));
 $("auth-form").addEventListener("submit", async event => {
@@ -1215,7 +1302,90 @@ $("older-button").addEventListener("click", () => { if (current) olderMessages(c
 $("cancel-context").addEventListener("click", clearContext);
 $("timeline").addEventListener("scroll", () => { if (current) scheduleRead(current); });
 $("composer").addEventListener("submit", sendMessage);
-$("attach-button").addEventListener("click", () => $("attachment-input").click());
+// On phones the paperclip opens a sheet of attachment kinds; on larger screens it opens the file picker directly.
+function pickFile(accept) {
+  $("attachment-input").accept = accept;
+  $("attachment-input").click();
+}
+
+function draftText(text) {
+  const field = $("compose-text");
+  field.value = field.value ? `${field.value}\n${text}` : text;
+  field.dispatchEvent(new Event("input"));
+  field.focus();
+}
+
+function sharePlace() {
+  if (!navigator.geolocation) { toast("This device cannot share a location."); return; }
+  toast("Finding your location…");
+  navigator.geolocation.getCurrentPosition(({ coords }) => {
+    const lat = coords.latitude.toFixed(5), lon = coords.longitude.toFixed(5);
+    draftText(`📍 https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=16/${lat}/${lon}`);
+  }, () => toast("Allow location access to share where you are."), { enableHighAccuracy: true, timeout: 15000 });
+}
+
+function takePhoto() {
+  if (!navigator.mediaDevices) { toast("This device cannot open the camera."); return; }
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } }).then(stream => {
+    const video = node("video", "camera-preview");
+    video.srcObject = stream;
+    video.muted = true;
+    video.playsInline = true;
+    video.play();
+    const stop = () => stream.getTracks().forEach(track => track.stop());
+    $("dialog").addEventListener("close", stop, { once: true });
+    const shoot = button("Take photo", "primary", () => {
+      const canvas = node("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      canvas.getContext("2d").drawImage(video, 0, 0);
+      canvas.toBlob(blob => {
+        $("dialog").close();
+        if (blob) attachFile(new File([blob], `photo-${Date.now()}.jpg`, { type: "image/jpeg" }));
+      }, "image/jpeg", 0.9);
+    });
+    const actions = node("div", "dialog-buttons");
+    actions.append(shoot);
+    dialog("Camera", [video, actions]);
+  }, () => toast("Allow camera access to take a photo."));
+}
+
+async function shareContact() {
+  const people = home.rooms.filter(room => room.space_id === null && !room.group && room.peer_id);
+  if (!people.length) { toast("Start a direct chat first, then you can share that person."); return; }
+  const rows = people.map(room => button(room.name, "secondary contact-row", async () => {
+    try {
+      const { user } = await api(`/profiles/${room.peer_id}`);
+      $("dialog").close();
+      draftText(`👤 ${user.name} · @${user.handle}`);
+    } catch { toast("Could not load that contact."); }
+  }));
+  const list = node("div", "contact-list");
+  list.append(...rows);
+  dialog("Share a contact", [list]);
+}
+
+function attachSheet() {
+  const choices = [
+    ["Gallery", "photo", () => pickFile("image/*,video/*")],
+    ["File", "file", () => pickFile("")],
+    ["Camera", "photocam", takePhoto],
+    ["Location", "place", sharePlace],
+    ["Contact", "person", shareContact],
+  ];
+  const grid = node("div", "attach-grid");
+  for (const [label, symbol, action] of choices) {
+    const choice = button(label, "attach-choice", () => { $("dialog").close(); action(); });
+    choice.replaceChildren(icon(symbol), node("span", "", label));
+    grid.append(choice);
+  }
+  dialog("Attach", [grid], "sheet");
+}
+
+$("attach-button").addEventListener("click", () => {
+  if (matchMedia("(max-width: 600px)").matches) attachSheet();
+  else pickFile("");
+});
 function attachFile(file) {
   if (!current || !file || current.context?.type === "edit") return;
   $("composer-error").textContent = "";
