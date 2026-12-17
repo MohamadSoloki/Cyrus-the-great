@@ -337,6 +337,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 @supports (color: color-mix(in srgb, white, black)) {
   /* Surfaces take their hue from the palette's first color, so no palette shows a foreign tint. */
   :root[data-tone="light"][data-palette] {
+    --shell: color-mix(in srgb, var(--palette-accent) 10%, #e3e5e8);
+    --aside: color-mix(in srgb, var(--palette-accent) 8%, #ebedef);
+    --paper: color-mix(in srgb, var(--palette-accent) 4%, #fff);
+    --tint: color-mix(in srgb, var(--palette-accent) 8%, #f2f3f5);
+    --line: color-mix(in srgb, var(--palette-accent) 14%, #e1e2e5);
+    --hover: color-mix(in srgb, var(--palette-accent) 12%, #e4e5e9);
+    --selected: color-mix(in srgb, var(--palette-accent) 20%, #d9dbe0);
     --muted: color-mix(in srgb, var(--palette-accent) 12%, #363a42); --quiet: color-mix(in srgb, var(--palette-accent) 12%, #3b3f47);
   }
   :root[data-tone="dark"][data-palette] {
