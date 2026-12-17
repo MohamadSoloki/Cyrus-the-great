@@ -567,7 +567,7 @@ async fn prepare(
         proxied: settings.bind.ip().is_loopback() && uri.scheme_str() == Some("https"),
         join_code,
     };
-    backup::spawn(app.db.clone(), settings.data.join("backups"));
+    backup::spawn(db_path, settings.data.join("backups"));
     let sender = app.clone();
     tokio::spawn(async move {
         loop {

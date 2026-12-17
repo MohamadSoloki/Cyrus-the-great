@@ -282,7 +282,7 @@ async fn login(
         )
     };
     let handle = handle(input.handle).map_err(|_| invalid())?;
-    app.limits.hit(&format!("login:{handle}"), 10, window)?;
+    app.limits.hit(&format!("login:{handle}:{}", client_ip(&app, peer, &headers)), 10, window)?;
     if input.password.len() > 256 {
         return Err(invalid());
     }
@@ -1292,23 +1292,25 @@ async fn follow(
 ) {
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     loop {
-        let hint = tokio::select! {
+        // Typing and new-message hints reveal nothing; the client re-fetches through checked routes.
+        let (hint, recheck) = tokio::select! {
             inbound = socket.recv() => match inbound {
                 None | Some(Err(_)) | Some(Ok(ws::Message::Close(_))) => break,
                 _ => continue,
             },
-            _ = heartbeat.tick() => "sync",
+            _ = heartbeat.tick() => ("sync", true),
             signal = receiver.recv() => match signal {
-                Ok(Signal::Room(id)) if room == id => "sync",
-                Ok(Signal::Typing(id)) if room == id => "typing",
-                Ok(Signal::Space(id)) if space == Some(id) => "refresh",
-                Ok(Signal::User(id)) if user == id => "refresh",
-                Err(RecvError::Lagged(_)) => "refresh",
+                Ok(Signal::Room(id)) if room == id => ("sync", false),
+                Ok(Signal::Typing(id)) if room == id => ("typing", false),
+                Ok(Signal::Space(id)) if space == Some(id) => ("refresh", true),
+                Ok(Signal::User(id)) if user == id => ("refresh", true),
+                Err(RecvError::Lagged(_)) => ("refresh", true),
                 Err(RecvError::Closed) => break,
                 _ => continue,
             },
         };
-        if auth
+        if recheck
+            && auth
             .run(&app, move |db, user| store::room_access(db, room, user.id))
             .await
             .is_err()

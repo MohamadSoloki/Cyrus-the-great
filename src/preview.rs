@@ -1,7 +1,7 @@
 use reqwest::{Url, redirect::Policy};
 use serde::Serialize;
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     time::Duration,
 };
 
@@ -33,7 +33,16 @@ pub fn is_public(ip: IpAddr) -> bool {
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => is_public(IpAddr::V4(v4)),
             None => {
-                let first = v6.segments()[0];
+                let seg = v6.segments();
+                let first = seg[0];
+                let v4 = |hi: u16, lo: u16| IpAddr::V4(Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8));
+                // NAT64 (64:ff9b::/96) and 6to4 (2002::/16) carry an IPv4 address that must be public too.
+                if seg[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                    return is_public(v4(seg[6], seg[7]));
+                }
+                if first == 0x2002 {
+                    return is_public(v4(seg[1], seg[2]));
+                }
                 !(v6.is_loopback()
                     || v6.is_unspecified()
                     || v6.is_multicast()
@@ -175,10 +184,10 @@ mod tests {
 
     #[test]
     fn only_public_addresses_pass() {
-        for blocked in ["127.0.0.1", "10.1.2.3", "192.168.0.9", "172.16.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "224.0.0.1"] {
+        for blocked in ["127.0.0.1", "10.1.2.3", "192.168.0.9", "172.16.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "224.0.0.1", "64:ff9b::a00:1", "2002:c0a8:101::1"] {
             assert!(!is_public(blocked.parse().unwrap()), "{blocked}");
         }
-        for open in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"] {
+        for open in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8", "64:ff9b::808:808", "2002:808:808::1"] {
             assert!(is_public(open.parse().unwrap()), "{open}");
         }
     }
