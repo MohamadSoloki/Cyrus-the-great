@@ -1,7 +1,6 @@
 use rusqlite::Connection;
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -52,14 +51,14 @@ pub fn run_once(db: &Connection, dir: &Path, now: i64) -> rusqlite::Result<bool>
 }
 
 /// Back the database up at start and then once a day while Cyrus runs.
-pub fn spawn(db: Arc<Mutex<Connection>>, dir: std::path::PathBuf) {
+/// The copy uses its own connection: in WAL mode that reader never blocks the app's writes.
+pub fn spawn(database: std::path::PathBuf, dir: std::path::PathBuf) {
     tokio::spawn(async move {
         loop {
-            let (db, dir) = (db.clone(), dir.clone());
+            let (database, dir) = (database.clone(), dir.clone());
             let result = tokio::task::spawn_blocking(move || {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-                let db = db.lock().map_err(|_| rusqlite::Error::InvalidQuery)?;
-                run_once(&db, &dir, now)
+                run_once(&Connection::open(database)?, &dir, now)
             })
             .await;
             if let Ok(Err(error)) = result {

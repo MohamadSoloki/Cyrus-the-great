@@ -858,6 +858,9 @@ pub fn change(
 ) -> Result<()> {
     let tx = db.transaction()?;
     let (space, _) = room_access(&tx, room, user)?;
+    if let Some(space) = space {
+        check_timeout(&tx, space, user, now)?;
+    }
     let author: i64 = tx
         .query_row(
             "SELECT user_id FROM messages WHERE room_id=? AND id=? AND content IS NOT NULL",
@@ -1407,8 +1410,11 @@ mod tests {
         assert!(set_timeout(&db, 1, 1, 1, 5, 100).is_err(), "not yourself");
         assert!(set_timeout(&db, 1, 1, 2, 10_081, 100).is_err());
         // a timeout blocks posting in communities until it lapses, never in direct chats
+        let old = send(&mut db, 1, 2, plain("old", "t0"), 50).unwrap();
         set_timeout(&db, 1, 3, 2, 5, 100).unwrap();
         assert!(send(&mut db, 1, 2, plain("hi", "t1"), 101).is_err());
+        assert!(change(&mut db, 1, 2, old.id, Change::Edit("new".into()), 101).is_err(), "timed-out users cannot edit");
+        assert!(change(&mut db, 1, 2, old.id, Change::React("👍".into(), true), 101).is_err());
         assert!(members(&db, 1, 1).unwrap().iter().find(|m| m.user.id == 2).unwrap().timeout.is_none(), "listing uses the real clock");
         assert!(send(&mut db, 1, 2, plain("hi", "t1"), 100 + 5 * 60 + 1).is_ok());
         set_timeout(&db, 1, 1, 2, 60, 100).unwrap();

@@ -25,6 +25,14 @@ jobs:
           cargo build --release --locked
           scripts/package-linux.sh --skip-build
 
+      - name: Browser tests
+        run: |
+          mkdir "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw"
+          npm init -y >/dev/null && npm install playwright@1.63.0
+          npx playwright install --with-deps chromium
+          cd "$GITHUB_WORKSPACE"
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" scripts/run-e2e.sh target/release/cyrus
+
       - name: Keep the package for download
         uses: actions/upload-artifact@v4.6.2
         with:
