@@ -1461,6 +1461,7 @@ function takePhoto() {
       canvas.height = video.videoHeight;
       canvas.getContext("2d").drawImage(video, 0, 0);
       canvas.toBlob(blob => {
+        stop();
         $("dialog").close();
         if (blob) attachFile(new File([blob], `photo-${Date.now()}.jpg`, { type: "image/jpeg" }));
       }, "image/jpeg", 0.9);
