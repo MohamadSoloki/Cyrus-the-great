@@ -2,11 +2,13 @@
 // End-to-end encryption for one-to-one direct messages.
 // Each browser keeps a P-256 key pair; the server stores only the public half. Two people derive one AES-GCM
 // key from their key pair (ECDH + HKDF) and messages travel as "e2e1:" + base64(iv + ciphertext).
-// Files, voice messages and group chats are not encrypted.
+// The private key is also stored on the server, locked with the account password, so signing in on a new device
+// opens it without any extra step. Files, voice messages and group chats are not encrypted.
 
 const E2E = "e2e1:";
 const ENCRYPTED_LABEL = "🔒 Encrypted message";
 const e2e = { user: null, status: "off", priv: null, pub: null }; // status: off | pending | ready | locked
+let e2ePassword = null; // set at sign-in, used once by e2eInit and then dropped
 const e2ePeers = new Map(); // peer id -> { raw, key, changed } or { none: true }
 const e2ePlain = new Map(); // ciphertext we produced -> plaintext, so queued messages can show their text
 const utf8 = new TextEncoder();
@@ -41,10 +43,10 @@ async function e2eUse(jwk) {
   e2e.status = "ready";
 }
 
-async function e2eGenerate(replace) {
+async function e2eGenerate(replace, password) {
   const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
   const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
-  await api("/keys", "PUT", { public_key: publicFromJwk(jwk), replace });
+  await api("/keys", "PUT", { public_key: publicFromJwk(jwk), wrapped: password ? await e2eWrap(jwk, password) : undefined, replace });
   await keyStore("readwrite", store => store.put(jwk, e2e.user));
   await e2eUse(jwk);
   e2ePeers.clear();
@@ -52,17 +54,27 @@ async function e2eGenerate(replace) {
 
 async function e2eInit() {
   if (!home || e2e.user === home.user.id) return;
+  const password = e2ePassword;
+  e2ePassword = null;
   Object.assign(e2e, { user: home.user.id, status: "pending", priv: null, pub: null });
   e2ePeers.clear();
   if (!crypto?.subtle || !window.indexedDB) { e2e.status = "off"; return; }
   try {
     const jwk = await keyStore("readonly", store => store.get(e2e.user));
-    const server = await api(`/keys/${e2e.user}`).then(result => result.public_key, error => error.status === 404 ? null : Promise.reject(error));
-    if (jwk && (!server || server === publicFromJwk(jwk))) {
-      if (!server) await api("/keys", "PUT", { public_key: publicFromJwk(jwk) });
+    const server = await api(`/keys/${e2e.user}`).catch(error => error.status === 404 ? null : Promise.reject(error));
+    const same = Boolean(jwk && server) && server.public_key === publicFromJwk(jwk);
+    if (jwk && (!server || same)) {
+      // A key made before the account lock existed gets locked the next time you sign in.
+      if (!server || (!server.wrapped && password)) await api("/keys", "PUT", { public_key: publicFromJwk(jwk), wrapped: password ? await e2eWrap(jwk, password) : undefined });
       await e2eUse(jwk);
-    } else if (!jwk && !server) await e2eGenerate(false);
-    else { e2e.status = "locked"; toast("Encrypted chats need your key on this device. Open Settings, then Encryption."); }
+    } else if (!server) await e2eGenerate(false, password);
+    else {
+      const opened = server.wrapped && password ? await e2eUnwrap(server.wrapped, password).catch(() => null) : null;
+      if (opened && publicFromJwk(opened) === server.public_key) {
+        await keyStore("readwrite", store => store.put(opened, e2e.user));
+        await e2eUse(opened);
+      } else { e2e.status = "locked"; toast("Your encryption key is not on this device. Sign out and sign in again to unlock it."); }
+    }
   } catch { e2e.status = "off"; }
   paintE2e();
 }
@@ -136,7 +148,7 @@ async function e2eEncrypt(room, text) {
 async function e2eSeal(room, text) {
   const mode = await e2eMode(room);
   const blocked = {
-    locked: "This device does not have your encryption key. Open Settings, then Encryption.",
+    locked: "This device does not have your encryption key. Sign out and sign in again to unlock it.",
     changed: `${room.name}'s encryption key changed. Select the lock to review it.`,
     failed: "Cyrus could not check the encryption keys. Try again in a moment (encryption).",
   }[mode];
@@ -223,7 +235,7 @@ async function showE2e() {
   const copy = {
     on: `Messages between you and ${room.name} are encrypted on your devices. Cyrus cannot read them. Files and voice messages are not encrypted.`,
     plain: `${room.name} has not set up encryption yet, so messages here are not encrypted. They will be as soon as they open a recent version of Cyrus.`,
-    locked: "This device does not have your encryption key. Import it from your other device under Settings, Encryption, or start fresh there.",
+    locked: "This device does not have your encryption key. Sign out and sign in again with your password to unlock it, or reset encryption under Settings, Encryption.",
     failed: "Cyrus could not check the encryption keys just now. Messages will not send until it can. Try again in a moment.",
     changed: `${room.name}'s encryption key changed. This happens when they reset encryption or sign in on a new device without importing their key. Compare the safety number with them before you accept.`,
   }[mode];
@@ -237,66 +249,40 @@ async function showE2e() {
 }
 
 const ROUNDS = 300000;
-async function wrapKey(passphrase) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const material = await crypto.subtle.importKey("raw", utf8.encode(passphrase), "PBKDF2", false, ["deriveKey"]);
-  return { salt, key: await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt, iterations: ROUNDS }, material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]) };
-}
+const wrapSecret = (password, salt) => crypto.subtle.importKey("raw", utf8.encode(password), "PBKDF2", false, ["deriveKey"]).then(material =>
+  crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt, iterations: ROUNDS }, material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]));
 
-async function e2eExport(passphrase) {
-  const jwk = await keyStore("readonly", store => store.get(e2e.user));
-  const { salt, key } = await wrapKey(passphrase);
+// The private key locked with the account password: "cyrus-key1:" + base64(salt + iv + ciphertext).
+async function e2eWrap(jwk, password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, utf8.encode(JSON.stringify(jwk))));
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await wrapSecret(password, salt), utf8.encode(JSON.stringify(jwk))));
   return `cyrus-key1:${b64(new Uint8Array([...salt, ...iv, ...sealed]))}`;
 }
 
-async function e2eImport(blob, passphrase) {
-  const bytes = unb64(blob.trim().replace(/^cyrus-key1:/, ""));
-  const material = await crypto.subtle.importKey("raw", utf8.encode(passphrase), "PBKDF2", false, ["deriveKey"]);
-  const key = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: bytes.slice(0, 16), iterations: ROUNDS }, material, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
-  let jwk;
-  try { jwk = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(16, 28) }, key, bytes.slice(28)))); }
-  catch { throw new Error("The passphrase or the key text is wrong."); }
-  const server = await api(`/keys/${e2e.user}`).then(result => result.public_key, () => null);
-  if (server && server !== publicFromJwk(jwk)) throw new Error("That key belongs to an older encryption setup for this account.");
-  await keyStore("readwrite", store => store.put(jwk, e2e.user));
-  await e2eUse(jwk);
-  e2ePeers.clear();
+async function e2eUnwrap(blob, password) {
+  const bytes = unb64(blob.replace(/^cyrus-key1:/, ""));
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(16, 28) }, await wrapSecret(password, bytes.slice(0, 16)), bytes.slice(28));
+  return JSON.parse(new TextDecoder().decode(plain));
 }
 
 function encryptionPanel() {
   const panel = node("section", "settings-section");
-  const state = { ready: "On. This device holds your key.", locked: "This device does not have your key yet.", off: "Not available here. Open Cyrus on localhost or over HTTPS.", pending: "Starting…" }[e2e.status];
-  const secret = node("input");
-  secret.type = "password"; secret.autocomplete = "off"; secret.placeholder = "Passphrase"; secret.setAttribute("aria-label", "Passphrase");
-  const blob = node("textarea");
-  blob.rows = 4; blob.placeholder = "cyrus-key1:…"; blob.setAttribute("aria-label", "Key text");
-  const error = node("p", "form-error");
-  const actions = node("div", "dialog-buttons");
-  if (e2e.status === "ready") {
-    actions.append(button("Export key", "secondary", async () => {
-      error.textContent = "";
-      if (secret.value.length < 8) { error.textContent = "Use a passphrase of at least 8 characters."; return; }
-      blob.value = await e2eExport(secret.value);
-      blob.select();
-    }));
-  }
+  const state = {
+    ready: "On. Your key unlocks automatically when you sign in.",
+    locked: "This device does not have your key yet. Sign out and sign in again with your password.",
+    off: "Not available here. Open Cyrus on localhost or over HTTPS.",
+    pending: "Checking…",
+  }[e2e.status] || "Not available here.";
+  panel.append(node("h3", "", "Encryption"), node("p", "", `Direct messages between two people are end-to-end encrypted. Status: ${state}`));
   if (e2e.status === "locked") {
-    actions.append(button("Import key", "primary", async () => {
-      error.textContent = "";
-      try { await e2eImport(blob.value, secret.value); toast("Encryption key imported."); await paintE2e(); $("dialog").close(); }
-      catch (failure) { error.textContent = failure.message; }
-    }));
-  }
-  if (e2e.status === "ready" || e2e.status === "locked") {
-    actions.append(button("Start fresh", "secondary danger", () => formDialog("Reset encryption?", [], "Reset encryption", async () => {
+    const reset = button("Reset encryption", "secondary danger", () => formDialog("Reset encryption?", [], "Reset encryption", async () => {
       await e2eGenerate(true);
       await paintE2e();
-    }, "You get a new key. Encrypted messages you already have can no longer be read on any device, and your contacts must accept your new key.", [button("Cancel", "secondary", () => showSettings("encryption"))])));
+    }, "You get a new key. Encrypted messages you already have can no longer be read on any device, and your contacts must accept your new key.", [button("Cancel", "secondary", () => $("dialog").close())]));
+    const actions = node("div", "dialog-buttons");
+    actions.append(reset);
+    panel.append(actions);
   }
-  panel.append(node("h3", "", "Encryption"), node("p", "", `Direct messages between two people are end-to-end encrypted. Status: ${state}`),
-    node("p", "preference-copy", "Your key lives in this browser. To read your chats on another device, export it here with a passphrase and import it there."),
-    secret, blob, error, actions);
   return panel;
 }

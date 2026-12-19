@@ -68,7 +68,12 @@ function notificationBody(room) {
 function applyHome(previous, next) {
   presence = next.presence || {};
   paintPresence();
-  if (!previous) e2eInit().then(() => refreshHome()).catch(() => {});
+  if (!previous) e2eInit().then(async () => {
+    await refreshHome();
+    // The open chat may have loaded before the key was ready: load it again so it shows text, not labels.
+    const id = current?.room.id;
+    if (id && e2e.status === "ready" && [...current.items.values()].some(item => item.undecryptable)) { stopThread(); await openRoom(id); }
+  }).catch(() => {});
   else paintE2e();
   const muted = mutedRooms();
   const total = next.rooms.reduce((sum, room) => sum + (room.voice || muted.has(room.id) ? 0 : room.unread_count), 0);

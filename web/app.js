@@ -207,6 +207,7 @@ function showAuth() {
   selectedSpace = null;
   drafts.clear();
   outgoing.clear();
+  e2e.user = null; // the next sign-in looks at the key again
   if ($("dialog").open) $("dialog").close();
   $("workspace").hidden = true;
   $("auth").hidden = false;
@@ -1360,10 +1361,12 @@ $("auth-form").addEventListener("submit", async event => {
   $("auth-submit").disabled = true;
   const mode = authMode;
   try {
-    await api(`/${mode}`, "POST", Object.fromEntries(new FormData(event.currentTarget)));
+    const form = Object.fromEntries(new FormData(event.currentTarget));
+    await api(`/${mode}`, "POST", form);
+    e2ePassword = form.password;
     await launch();
   } catch (error) { $("auth-error").textContent = error.message; }
-  finally { $("auth-submit").disabled = false; }
+  finally { e2ePassword = null; $("auth-submit").disabled = false; }
 });
 $("home-button").addEventListener("click", showWelcome);
 $("profile-button").addEventListener("click", () => { if (home) openProfile(home.user.id); });
