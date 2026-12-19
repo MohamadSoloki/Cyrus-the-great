@@ -1445,17 +1445,26 @@ async fn unban(
 struct KeyInput {
     public_key: String,
     #[serde(default)]
+    wrapped: Option<String>,
+    #[serde(default)]
     replace: bool,
 }
 
 async fn put_key(State(app): State<App>, auth: Auth, Json(input): Json<KeyInput>) -> Result<StatusCode> {
-    auth.run(&app, move |db, user| store::set_key(db, user.id, &input.public_key, input.replace)).await?;
+    auth.run(&app, move |db, user| store::set_key(db, user.id, &input.public_key, input.wrapped.as_deref(), input.replace)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn get_key(State(app): State<App>, auth: Auth, Path(target): Path<i64>) -> Result<Json<Value>> {
-    let key = auth.run(&app, move |db, user| store::get_key(db, user.id, target)).await?;
-    Ok(Json(json!({"public_key": key})))
+    let (key, wrapped) = auth
+        .run(&app, move |db, user| {
+            let key = store::get_key(db, user.id, target)?;
+            // Only the owner gets the locked private key back.
+            let wrapped = if target == user.id { store::own_wrapped_key(db, user.id)? } else { None };
+            Ok((key, wrapped))
+        })
+        .await?;
+    Ok(Json(json!({"public_key": key, "wrapped": wrapped})))
 }
 
 #[derive(Deserialize)]

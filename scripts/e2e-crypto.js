@@ -58,24 +58,34 @@ const ok = (name, pass, info = '') => { console.log(pass ? 'PASS' : 'FAIL', name
   await A.waitForSelector('text=hello carol');
   ok('plain fallback stores text', (await raw(A, dmAC))[0] === 'hello carol');
 
-  // second device: locked until the key is imported
+  // Signing in with the password locks the key and stores it on the server (an older key is locked on its next sign-in).
+  const signIn = async (p, handle) => { await p.fill('#auth-form [name=handle]', handle); await p.fill('#auth-form [name=password]', 'testpass-12345'); await p.click('#auth-submit'); await p.waitForSelector('#workspace:not([hidden])'); };
+  await api(A, '/logout', 'POST', {}); await A.reload(); await A.waitForSelector('#auth:not([hidden])'); await signIn(A, 'alice');
+  await A.waitForFunction(() => e2e.status === 'ready');
+  const own = (await api(A, `/keys/${(await api(A, '/home')).j.user.id}`)).j;
+  ok('server keeps the key only in locked form', own.wrapped?.startsWith('cyrus-key1:') && !own.wrapped.includes('kty') && !JSON.stringify(own).includes('"d"'), own.wrapped?.slice(0, 16));
+  ok('other people never get the locked key', (await api(Bo, `/keys/${(await api(A, '/home')).j.user.id}`)).j.wrapped === null);
+
+  // a device with only a cookie (no password typed) cannot open the key
+  const E = await mk();
+  await api(E, '/login', 'POST', { handle: 'alice', password: 'testpass-12345' });
+  await E.reload(); await E.waitForSelector('#workspace:not([hidden])'); await E.waitForFunction(() => e2e.status === 'locked');
+  await open(E, dmAB);
+  ok('cookie-only device is locked', (await E.textContent('#lock-button')) === '🔑');
+  await send(E, 'should not send');
+  await E.waitForSelector('#composer-error:not(:empty)');
+  ok('locked device cannot send', /encryption key/.test(await E.textContent('#composer-error')));
+  ok('locked device sees a label, not ciphertext', (await E.textContent('#messages')).includes('Encrypted message') && !(await E.textContent('#messages')).includes('e2e1:'));
+
+  // second device: signing in with the password unlocks everything
   const D = await mk();
-  await api(D, '/login', 'POST', { handle: 'alice', password: 'testpass-12345' });
-  await D.reload(); await D.waitForSelector('#workspace:not([hidden])'); await D.waitForFunction(() => e2e.status === 'locked');
-  await open(D, dmAB);
-  ok('second device is locked', (await D.textContent('#lock-button')) === '🔑');
-  await send(D, 'should not send');
-  await D.waitForSelector('#composer-error:not(:empty)');
-  ok('locked device cannot send', /encryption key/.test(await D.textContent('#composer-error')));
-  ok('locked device sees a label, not ciphertext', (await D.textContent('#messages')).includes('Encrypted message') && !(await D.textContent('#messages')).includes('e2e1:'));
-  const blob = await A.evaluate(() => e2eExport('correct horse battery'));
-  ok('export is text', blob.startsWith('cyrus-key1:'));
-  const bad = await D.evaluate(b => e2eImport(b, 'wrong passphrase').then(() => 'accepted', e => e.message), blob);
-  ok('wrong passphrase rejected', /wrong/.test(bad), bad);
-  await D.evaluate(b => e2eImport(b, 'correct horse battery'), blob);
+  await signIn(D, 'alice');
+  await D.waitForFunction(() => e2e.status === 'ready');
+  await D.evaluate(id => openRoom(id), dmAB);
+  await D.waitForTimeout(1200);
+  ok('new device reads history after sign-in', await D.isVisible('text=meet at the secret café at 8'));
   await D.reload(); await D.waitForSelector('#workspace:not([hidden])'); await D.waitForFunction(() => e2e.status === 'ready');
-  await open(D, dmAB);
-  ok('imported key reads history', await D.isVisible('text=meet at the secret café at 8'));
+  ok('key stays on the device after reload', true);
 
   // reset: the other side must accept the new key before sending
   await A.evaluate(() => e2eGenerate(true));
@@ -92,6 +102,6 @@ const ok = (name, pass, info = '') => { console.log(pass ? 'PASS' : 'FAIL', name
   await A.evaluate(id => openRoom(id), dmAB).catch(() => {});
   await A.evaluate(() => sync(current)); 
   await A.waitForSelector('text=after reset', { timeout: 6000 }).then(() => ok('new key works both ways', true), () => ok('new key works both ways', false));
-  for (const p of [A, Bo, C, D]) ok('no page errors', p.errors.length === 0, p.errors.join('|'));
+  for (const p of [A, Bo, C, D, E]) ok('no page errors', p.errors.length === 0, p.errors.join('|'));
   await b.close();
 })();

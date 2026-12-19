@@ -426,26 +426,43 @@ fn valid_public_key(key: &str) -> bool {
     STANDARD.decode(key).is_ok_and(|bytes| bytes.len() == 65 && bytes[0] == 4)
 }
 
-/// Store `user`'s public key. A different key needs `replace`, which makes older encrypted messages unreadable.
-pub fn set_key(db: &Connection, user: i64, key: &str, replace: bool) -> Result<()> {
+/// Store `user`'s public key and the private key locked with the account password ("wrapped"; the server cannot
+/// open it without the password). A different key needs `replace`, which makes older encrypted messages unreadable.
+pub fn set_key(db: &Connection, user: i64, key: &str, wrapped: Option<&str>, replace: bool) -> Result<()> {
     if !valid_public_key(key) {
         return Err(Error::bad("That is not a valid encryption key."));
+    }
+    if wrapped.is_some_and(|blob| blob.len() > 2048 || !blob.starts_with("cyrus-key1:")) {
+        return Err(Error::bad("That is not a valid locked key."));
     }
     let existing: Option<String> = db
         .query_row("SELECT public_key FROM user_keys WHERE user_id=?", [user], |r| r.get(0))
         .optional()?;
     match existing {
-        Some(old) if old == key => Ok(()),
+        Some(old) if old == key => {
+            if let Some(blob) = wrapped {
+                db.execute("UPDATE user_keys SET wrapped=? WHERE user_id=?", params![blob, user])?;
+            }
+            Ok(())
+        }
         Some(_) if !replace => Err(Error::conflict("An encryption key already exists for this account.")),
         _ => {
             db.execute(
-                "INSERT INTO user_keys(user_id,public_key) VALUES (?,?)
-                 ON CONFLICT(user_id) DO UPDATE SET public_key=excluded.public_key",
-                params![user, key],
+                "INSERT INTO user_keys(user_id,public_key,wrapped) VALUES (?,?,?)
+                 ON CONFLICT(user_id) DO UPDATE SET public_key=excluded.public_key, wrapped=excluded.wrapped",
+                params![user, key, wrapped],
             )?;
             Ok(())
         }
     }
+}
+
+/// Your own locked private key, if you stored one.
+pub fn own_wrapped_key(db: &Connection, user: i64) -> Result<Option<String>> {
+    Ok(db
+        .query_row("SELECT wrapped FROM user_keys WHERE user_id=?", [user], |r| r.get(0))
+        .optional()?
+        .flatten())
 }
 
 /// The key of `target`, visible only to people who share a community or conversation with them.
@@ -1029,6 +1046,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     };
     add("messages", "forwarded", "TEXT")?;
     add("message_files", "voice_seconds", "INTEGER")?;
+    add("user_keys", "wrapped", "TEXT")?;
     let old_reactions = {
         let existing = columns("reactions")?;
         !existing.is_empty() && !existing.iter().any(|name| name == "emoji")
@@ -1385,14 +1403,17 @@ mod tests {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         let db = fresh();
         let key = |fill: u8| STANDARD.encode([&[4u8][..], &[fill; 64][..]].concat());
-        assert!(set_key(&db, 1, "nope", false).is_err());
-        assert!(set_key(&db, 1, &STANDARD.encode([5u8; 65]), false).is_err());
-        set_key(&db, 1, &key(1), false).unwrap();
-        set_key(&db, 1, &key(1), false).unwrap();
-        assert!(set_key(&db, 1, &key(2), false).is_err(), "changing needs replace");
+        assert!(set_key(&db, 1, "nope", None, false).is_err());
+        assert!(set_key(&db, 1, &STANDARD.encode([5u8; 65]), None, false).is_err());
+        set_key(&db, 1, &key(1), None, false).unwrap();
+        assert!(set_key(&db, 1, &key(1), Some("not a locked key"), false).is_err());
+        set_key(&db, 1, &key(1), Some("cyrus-key1:AAAA"), false).unwrap();
+        assert_eq!(own_wrapped_key(&db, 1).unwrap().as_deref(), Some("cyrus-key1:AAAA"));
+        set_key(&db, 1, &key(1), None, false).unwrap();
+        assert!(set_key(&db, 1, &key(2), None, false).is_err(), "changing needs replace");
         assert_eq!(get_key(&db, 3, 1).unwrap(), key(1), "direct partner sees it");
         assert_eq!(get_key(&db, 2, 1).unwrap(), key(1), "community member sees it");
-        set_key(&db, 1, &key(2), true).unwrap();
+        set_key(&db, 1, &key(2), None, true).unwrap();
         assert_eq!(get_key(&db, 1, 1).unwrap(), key(2));
         db.execute("INSERT INTO users VALUES (9,'nine','Nine','')", []).unwrap();
         assert!(get_key(&db, 9, 1).is_err(), "strangers cannot look keys up");

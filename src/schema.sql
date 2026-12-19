@@ -136,7 +136,8 @@ CREATE TABLE IF NOT EXISTS timeouts (
 );
 CREATE TABLE IF NOT EXISTS user_keys (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
-    public_key TEXT NOT NULL
+    public_key TEXT NOT NULL,
+    wrapped TEXT
 );
 CREATE TABLE IF NOT EXISTS drafts (
     user_id INTEGER NOT NULL REFERENCES users(id),
